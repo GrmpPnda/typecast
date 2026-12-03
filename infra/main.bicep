@@ -71,6 +71,12 @@ param customHostname string = ''
 @description('ID of the managed certificate already issued for customHostname. The Infrastructure workflow looks it up; empty attaches the hostname and requests one.')
 param customHostnameCertificateId string = ''
 
+@description('Put the Container Apps environment and PostgreSQL in a virtual network: the database has no public endpoint and the uploads storage accepts only that network. Cannot be switched on for an existing install in place (the environment and the database server must be recreated), so production keeps the default until it is migrated.')
+param privateNetworking bool = false
+
+@description('Address space of that virtual network.')
+param vnetAddressPrefix string = '10.20.0.0/16'
+
 @description('Registry credentials, only for a private image. Leave empty for a public ghcr.io package.')
 param registryUsername string = ''
 @secure()
@@ -90,6 +96,60 @@ var storageName = take('${appName}${suffix}', 24)
 var postgresName = '${appName}-pg-${suffix}'
 var shareName = 'typecast-data'
 var tokenContainerName = 'easyauth-tokens'
+var appsSubnetPrefix = cidrSubnet(vnetAddressPrefix, 23, 0)
+var postgresSubnetPrefix = cidrSubnet(vnetAddressPrefix, 27, 16)
+
+// --- network (privateNetworking only) ------------------------------------------------------
+
+resource vnet 'Microsoft.Network/virtualNetworks@2024-01-01' = if (privateNetworking) {
+  name: '${appName}-vnet'
+  location: location
+  properties: {
+    addressSpace: { addressPrefixes: [vnetAddressPrefix] }
+    subnets: [
+      {
+        // The Container Apps environment. A workload-profiles environment needs
+        // the subnet delegated to it; /23 leaves room to grow.
+        name: 'apps'
+        properties: {
+          addressPrefix: appsSubnetPrefix
+          delegations: [{ name: 'apps', properties: { serviceName: 'Microsoft.App/environments' } }]
+          // Lets the storage account admit this subnet while refusing the internet.
+          serviceEndpoints: [{ service: 'Microsoft.Storage' }]
+        }
+      }
+      {
+        // PostgreSQL Flexible Server with private access lives in its own
+        // delegated subnet and gets an address there instead of a public one.
+        name: 'postgres'
+        properties: {
+          addressPrefix: postgresSubnetPrefix
+          delegations: [{ name: 'postgres', properties: { serviceName: 'Microsoft.DBforPostgreSQL/flexibleServers' } }]
+        }
+      }
+    ]
+  }
+}
+
+// The server's usual name keeps working: inside the network it resolves through
+// this zone to the private address, so TLS verify-full still matches.
+resource postgresDns 'Microsoft.Network/privateDnsZones@2020-06-01' = if (privateNetworking) {
+  name: '${appName}.private.postgres.database.azure.com'
+  location: 'global'
+}
+
+resource postgresDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = if (privateNetworking) {
+  parent: postgresDns
+  name: '${appName}-vnet'
+  location: 'global'
+  properties: {
+    registrationEnabled: false
+    virtualNetwork: { id: vnet.id }
+  }
+}
+
+var appsSubnetId = privateNetworking ? '${vnet.id}/subnets/apps' : ''
+var postgresSubnetId = privateNetworking ? '${vnet.id}/subnets/postgres' : ''
 
 // --- logs -------------------------------------------------------------------------------
 
@@ -115,6 +175,15 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     allowBlobPublicAccess: false
     // Container Apps mounts Azure Files with the account key.
     allowSharedKeyAccess: true
+    // In a private install only the apps subnet reaches the data. Deployments
+    // still work: shares and keys are managed through Azure, not the data path.
+    networkAcls: privateNetworking
+      ? {
+          defaultAction: 'Deny'
+          bypass: 'AzureServices'
+          virtualNetworkRules: [{ id: appsSubnetId, action: 'Allow' }]
+        }
+      : { defaultAction: 'Allow' }
   }
 }
 
@@ -171,8 +240,15 @@ resource postgres 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' = {
       geoRedundantBackup: 'Disabled'
     }
     highAvailability: { mode: 'Disabled' }
-    network: { publicNetworkAccess: 'Enabled' }
+    network: privateNetworking
+      ? {
+          delegatedSubnetResourceId: postgresSubnetId
+          privateDnsZoneArmResourceId: postgresDns.id
+          publicNetworkAccess: 'Disabled'
+        }
+      : { publicNetworkAccess: 'Enabled' }
   }
+  dependsOn: privateNetworking ? [postgresDnsLink] : []
 }
 
 resource database 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-01' = {
@@ -184,10 +260,10 @@ resource database 'Microsoft.DBforPostgreSQL/flexibleServers/databases@2024-08-0
   }
 }
 
-// Container Apps on the consumption plan has no fixed outbound address, so the
-// server admits Azure-hosted clients. It still requires TLS and the password;
-// moving both into a virtual network removes the public endpoint entirely.
-resource allowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = {
+// Without a virtual network, Container Apps has no fixed outbound address, so the
+// server admits every Azure-hosted client (any tenant's), protected only by TLS
+// and the password. privateNetworking removes the public endpoint and this rule.
+resource allowAzure 'Microsoft.DBforPostgreSQL/flexibleServers/firewallRules@2024-08-01' = if (!privateNetworking) {
   parent: postgres
   name: 'AllowAzureServices'
   properties: {
@@ -200,18 +276,30 @@ var databaseUrl = 'postgresql://${postgresAdminLogin}:${uriComponent(postgresAdm
 
 // --- container apps environment ---------------------------------------------------------
 
+var logsConfiguration = {
+  destination: 'log-analytics'
+  logAnalyticsConfiguration: {
+    customerId: logs.properties.customerId
+    sharedKey: logs.listKeys().primarySharedKey
+  }
+}
+
+// A private install uses a workload-profiles environment (the consumption
+// profile, billed the same way) because only that kind joins a delegated
+// subnet. Ingress stays external: the app is reachable, the database is not.
 resource containerEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
   name: '${appName}-env'
   location: location
-  properties: {
-    appLogsConfiguration: {
-      destination: 'log-analytics'
-      logAnalyticsConfiguration: {
-        customerId: logs.properties.customerId
-        sharedKey: logs.listKeys().primarySharedKey
+  properties: privateNetworking
+    ? {
+        appLogsConfiguration: logsConfiguration
+        workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
+        vnetConfiguration: {
+          infrastructureSubnetId: appsSubnetId
+          internal: false
+        }
       }
-    }
-  }
+    : { appLogsConfiguration: logsConfiguration }
 }
 
 resource environmentStorage 'Microsoft.App/managedEnvironments/storages@2024-03-01' = {
@@ -276,9 +364,10 @@ var googleEnv = google
 resource app 'Microsoft.App/containerApps@2024-03-01' = {
   name: appName
   location: location
-  properties: {
-    managedEnvironmentId: containerEnv.id
-    configuration: {
+  properties: union(
+    { managedEnvironmentId: containerEnv.id },
+    privateNetworking ? { workloadProfileName: 'Consumption' } : {},
+    { configuration: {
       activeRevisionsMode: 'Single'
       ingress: {
         external: true
@@ -344,7 +433,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
         maxReplicas: 1
       }
     }
-  }
+  })
 }
 
 // Container Apps authentication (Easy Auth), switched off explicitly. An install
@@ -382,3 +471,6 @@ output googleRedirectUri string = 'https://${publicHost}/api/auth/oidc/google/ca
 output requestedCertificateId string = requestCertificate ? certificate.id : ''
 output postgresServer string = postgres.properties.fullyQualifiedDomainName
 output storageAccount string = storage.name
+output privateNetworking bool = privateNetworking
+@description('Value for the asuid TXT record that proves ownership of customHostname.')
+output domainVerificationId string = containerEnv.properties.customDomainConfiguration.customDomainVerificationId

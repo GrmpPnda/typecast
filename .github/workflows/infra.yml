@@ -3,8 +3,18 @@ name: Infrastructure
 # Creates or updates every Azure resource from infra/main.bicep. Run by hand:
 # first to create the environment, again after changing the template or a
 # setting such as single sign-on. Re-running is safe.
+#
+# Two targets. Production reads the repository's settings. Pre-prod runs in the
+# GitHub environment "preprod", whose variables and secrets override them: its
+# own resource group, Azure identity, secret key, and database password.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Which install to apply the template to
+        type: choice
+        options: [production, preprod]
+        default: production
 
 permissions:
   contents: read
@@ -18,9 +28,19 @@ defaults:
 
 jobs:
   apply:
-    name: Apply infra/main.bicep
+    name: Apply infra/main.bicep (${{ inputs.target }})
     runs-on: ubuntu-latest
+    # No environment for production, so its Azure sign-in (trusted for main) is
+    # unchanged. Pre-prod's identity trusts only the preprod environment, so a
+    # pre-prod run that fell back to production's AZURE_CLIENT_ID is refused.
+    environment: ${{ inputs.target == 'preprod' && 'preprod' || '' }}
+    concurrency:
+      group: infra-${{ inputs.target }}
+      cancel-in-progress: false
     env:
+      TARGET: ${{ inputs.target }}
+      # Set to "preprod" in the preprod environment only.
+      DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
       # Each setting is read from Variables or, failing that, Secrets: the IDs are
       # not sensitive, but they are often stored as secrets, and the two tabs sit
       # side by side in GitHub's settings.
@@ -40,6 +60,18 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID || secrets.GOOGLE_CLIENT_ID }}
           HAS_GOOGLE_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET != '' }}
         run: |
+          # Environment values override repository ones, and anything the
+          # environment lacks falls back to production's. DEPLOY_TARGET exists
+          # only in the preprod environment, so this catches a run whose settings
+          # are not the ones its target says.
+          if [ "$TARGET" = preprod ] && [ "$DEPLOY_TARGET" != preprod ]; then
+            echo "::error title=Not the preprod environment::DEPLOY_TARGET is '${DEPLOY_TARGET}', not 'preprod'. Create the GitHub environment \"preprod\" with DEPLOY_TARGET=preprod and its own AZURE_CLIENT_ID, AZURE_RESOURCE_GROUP, TYPECAST_SECRET_KEY, and POSTGRES_ADMIN_PASSWORD."
+            exit 1
+          fi
+          if [ "$TARGET" = production ] && [ -n "$DEPLOY_TARGET" ]; then
+            echo "::error title=Wrong settings::DEPLOY_TARGET is '${DEPLOY_TARGET}' at repository level. It belongs only in the preprod environment."
+            exit 1
+          fi
           missing=()
           [ -n "$AZURE_CLIENT_ID" ]       || missing+=("AZURE_CLIENT_ID")
           [ -n "$AZURE_TENANT_ID" ]       || missing+=("AZURE_TENANT_ID")
@@ -56,12 +88,12 @@ jobs:
           fi
           if [ ${#missing[@]} -gt 0 ]; then
             echo "::error title=Missing configuration::Not set: ${missing[*]}"
-            echo "Add them under Settings -> Secrets and variables -> Actions, as repository"
-            echo "values (not under an environment, and not Codespaces or Dependabot)."
+            echo "Add them under Settings -> Secrets and variables -> Actions (production) or"
+            echo "Settings -> Environments -> preprod (pre-prod). Not Codespaces or Dependabot."
             echo "Each one can be a variable or a secret. infra/bootstrap.sh prints them."
             exit 1
           fi
-          echo "Configuration complete: resource group $RESOURCE_GROUP, sign-in: password${SSO_CLIENT_ID:+, Microsoft}${GOOGLE_CLIENT_ID:+, Google}"
+          echo "Configuration complete: $TARGET, resource group $RESOURCE_GROUP, sign-in: password${SSO_CLIENT_ID:+, Microsoft}${GOOGLE_CLIENT_ID:+, Google}"
       - uses: azure/login@v2
         with:
           client-id: ${{ env.AZURE_CLIENT_ID }}
@@ -86,8 +118,19 @@ jobs:
           # Region for everything else; unset means the resource group's.
           AZURE_LOCATION: ${{ vars.AZURE_LOCATION }}
           CUSTOM_HOSTNAME: ${{ vars.CUSTOM_HOSTNAME }}
+          # "true" puts the environment and database in a virtual network.
+          PRIVATE_NETWORKING: ${{ vars.PRIVATE_NETWORKING || 'false' }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+          # Keep whatever image is running, so re-applying the template never
+          # swaps pre-prod's branch build for main's. A new install starts on
+          # the latest build of main.
+          image=$(az containerapp show --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
+                    --query 'properties.template.containers[0].image' --output tsv 2>/dev/null || true)
+          image="${image:-ghcr.io/${GITHUB_REPOSITORY,,}:latest}"
+          echo "Image: $image"
+          case "$PRIVATE_NETWORKING" in true|false) ;; *)
+            echo "::error::PRIVATE_NETWORKING must be true or false, not '${PRIVATE_NETWORKING}'"; exit 1;;
+          esac
           params="$RUNNER_TEMP/params.json"
           umask 077
           trap 'rm -f "$params"' EXIT
@@ -114,6 +157,7 @@ jobs:
               --arg registryUsername "$REGISTRY_USERNAME" --arg registryPassword "$REGISTRY_PASSWORD" \
               --arg postgresLocation "$POSTGRES_LOCATION" --arg location "$AZURE_LOCATION" \
               --arg customHostname "$CUSTOM_HOSTNAME" --arg customHostnameCertificateId "$2" \
+              --argjson privateNetworking "$PRIVATE_NETWORKING" \
               '{"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
                 contentVersion: "1.0.0.0",
                 parameters: ($ARGS.named | with_entries(select(.value != "")) | with_entries(.value = {value: .value}))}' > "$params"
@@ -142,5 +186,5 @@ jobs:
             --output json || true
       - name: Summary
         run: |
-          jq -r '"### Typecast infrastructure\n\n| | |\n|---|---|\n| App | \(.appUrl.value) |\n| Default address | \(.defaultUrl.value) |\n| Microsoft redirect URI | `\(.microsoftRedirectUri.value)` |\n| Google redirect URI | `\(.googleRedirectUri.value)` |\n| PostgreSQL | `\(.postgresServer.value)` |"' \
+          jq -r --arg target "$TARGET" '"### Typecast infrastructure (\($target))\n\n| | |\n|---|---|\n| App | \(.appUrl.value) |\n| Default address | \(.defaultUrl.value) |\n| Microsoft redirect URI | `\(.microsoftRedirectUri.value)` |\n| Google redirect URI | `\(.googleRedirectUri.value)` |\n| PostgreSQL | `\(.postgresServer.value)` |\n| Private networking | \(.privateNetworking.value) |\n| asuid TXT value | `\(.domainVerificationId.value)` |"' \
             "$RUNNER_TEMP/outputs.json" >> "$GITHUB_STEP_SUMMARY"

@@ -4,8 +4,12 @@
 # Run in Azure Cloud Shell (Bash) or anywhere `az login` has been done, as
 # someone who can create resource groups and role assignments:
 #
-#   ./infra/bootstrap.sh <resource-group> <region> <github-owner/repo>
+#   ./infra/bootstrap.sh <resource-group> <region> <github-owner/repo> [environment]
 #   ./infra/bootstrap.sh typecast-rg eastus GrmpPnda/typecast
+#   ./infra/bootstrap.sh typecast-preprod-rg centralus GrmpPnda/typecast preprod
+#
+# With an environment, the identity is trusted only for jobs in that GitHub
+# environment (pre-prod), not for main (production).
 #
 # Creates the resource group, a managed identity GitHub Actions signs in as
 # (federated: no password or secret is stored anywhere), and gives that
@@ -15,13 +19,13 @@
 # generated secrets.
 set -euo pipefail
 
-if [ $# -ne 3 ]; then
-  sed -n '4,9p' "$0" | sed 's/^# \{0,1\}//'
+if [ $# -lt 3 ] || [ $# -gt 4 ]; then
+  sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 fi
-RG="$1"; LOCATION="$2"; REPO="$3"
+RG="$1"; LOCATION="$2"; REPO="$3"; ENVIRONMENT="${4:-}"
 IDENTITY="${RG}-github-deployer"
-PROVIDERS="Microsoft.App Microsoft.OperationalInsights Microsoft.DBforPostgreSQL Microsoft.Storage Microsoft.ManagedIdentity"
+PROVIDERS="Microsoft.App Microsoft.OperationalInsights Microsoft.DBforPostgreSQL Microsoft.Storage Microsoft.ManagedIdentity Microsoft.Network"
 
 # Everything printed is also written here. Cloud Shell keeps $HOME across
 # sessions, so a timed-out console can be recovered with `cat` on this file.
@@ -76,12 +80,20 @@ add_credential() {
   echo "  $subject"
 }
 
-echo "Federated credentials for $REPO on main..."
-add_credential github-main "repo:${REPO}:ref:refs/heads/main"
+# A job that names an environment presents ":environment:<name>" instead of
+# the branch, so a pre-prod identity never matches a production job, and the
+# reverse.
+if [ -n "$ENVIRONMENT" ]; then
+  CRED="github-env-${ENVIRONMENT}"; CLAIM="environment:${ENVIRONMENT}"
+else
+  CRED="github-main"; CLAIM="ref:refs/heads/main"
+fi
+echo "Federated credentials for $REPO, $CLAIM..."
+add_credential "$CRED" "repo:${REPO}:${CLAIM}"
 if REPO_JSON=$(curl -fsS "https://api.github.com/repos/${REPO}"); then
   REPO_ID=$(jq -r .id <<<"$REPO_JSON")
   OWNER_ID=$(jq -r .owner.id <<<"$REPO_JSON")
-  add_credential github-main-ids "repo:${REPO%%/*}@${OWNER_ID}/${REPO#*/}@${REPO_ID}:ref:refs/heads/main"
+  add_credential "${CRED}-ids" "repo:${REPO%%/*}@${OWNER_ID}/${REPO#*/}@${REPO_ID}:${CLAIM}"
 else
   echo "  WARNING: could not look up ${REPO} on GitHub, so only the name form is registered."
   echo "  If sign-in fails with AADSTS700213, re-run this script."
@@ -134,9 +146,15 @@ for ns in $PROVIDERS; do
   [ "$state" = "Registered" ] || PENDING="$PENDING $ns($state)"
 done
 
+if [ -n "$ENVIRONMENT" ]; then
+  WHERE="Environments -> ${ENVIRONMENT} (create it, and add DEPLOY_TARGET=${ENVIRONMENT} as a variable)"
+else
+  WHERE="Secrets and variables -> Actions"
+fi
+
 cat <<EOF
 
-Done. In GitHub: ${REPO} -> Settings -> Secrets and variables -> Actions.
+Done. In GitHub: ${REPO} -> Settings -> ${WHERE}.
 
 Variables (not secret):
   AZURE_CLIENT_ID        $CLIENT_ID

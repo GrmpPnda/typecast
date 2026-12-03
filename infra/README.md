@@ -239,13 +239,76 @@ curl https://<app>/api/health        # {"status":"ok","version":"<commit>"}
 - **The token store's access expires after a year.** Re-run **Infrastructure**
   before then to issue a new one.
 
+## Pre-prod (optional)
+
+A second, separate install for trying a feature branch before it reaches `main`.
+Same template, in its own resource group, with its own database server, secret
+key, and Azure identity. Production is not touched by anything below.
+
+1. **Bootstrap** with a GitHub environment name as the fourth argument. The
+   identity it creates is trusted only for jobs in that environment, and holds
+   Contributor on the pre-prod resource group alone:
+
+   ```bash
+   ./infra/bootstrap.sh typecast-preprod-rg centralus <owner>/typecast preprod
+   ```
+
+2. **Create the environment** in GitHub: Settings -> Environments -> New
+   environment -> `preprod`. Add:
+
+   | Kind | Name | Value |
+   |---|---|---|
+   | Variable | `DEPLOY_TARGET` | `preprod` |
+   | Variable | `AZURE_CLIENT_ID` | from the bootstrap output |
+   | Variable | `AZURE_RESOURCE_GROUP` | `typecast-preprod-rg` |
+   | Variable | `PRIVATE_NETWORKING` | `true` |
+   | Variable | `CUSTOM_HOSTNAME` | e.g. `preprod.typecast.example.com` (optional) |
+   | Secret | `TYPECAST_SECRET_KEY` | from the bootstrap output |
+   | Secret | `POSTGRES_ADMIN_PASSWORD` | from the bootstrap output |
+   | Secret | `SSO_CLIENT_SECRET` | a separate client secret on the same app registration |
+
+   Anything the environment does not set falls back to the repository's values
+   (tenant, subscription, admin email, Google client). **The secret key and
+   database password must be set here**: inherited, pre-prod would accept
+   production's sign-in tokens. `DEPLOY_TARGET` is the check that the
+   environment is in use; both workflows refuse to touch pre-prod without it.
+
+3. **Infrastructure** -> Run workflow -> target `preprod`. For a custom hostname,
+   add the CNAME and `asuid` TXT record (the run summary shows the TXT value),
+   then run it again to bind the certificate. Register the pre-prod redirect URIs
+   from the summary with Microsoft and Google.
+
+4. **Deploy to pre-prod** -> Run workflow, choosing the branch under "Use workflow
+   from". It runs the tests, builds an image tagged with the commit (never
+   `:latest`), and rolls it out to pre-prod only.
+
+5. **Data**: before loading anything, check that an anonymous request is refused
+   (`curl https://<preprod>/api/works/` must answer 401). Then sign in, and use
+   Settings -> Backup -> **Restore** with a backup downloaded from production.
+   Restore replaces everything, accounts included; stored API keys are dropped,
+   since pre-prod's secret key cannot decrypt them.
+
+Pre-prod runs with `PRIVATE_NETWORKING=true`: the Container Apps environment and
+the database share a virtual network, the database has no public endpoint, and
+the uploads storage refuses everything but the app's subnet. Pre-prod runs code
+that has not been reviewed, so keep its data fresh rather than letting a copy of
+your manuscripts sit there, and stop the database when you are not using it:
+
+```bash
+az postgres flexible-server stop  -g typecast-preprod-rg -n <server>   # Azure restarts it after 7 days
+az postgres flexible-server start -g typecast-preprod-rg -n <server>
+```
+
 ## Security notes
 
-- The PostgreSQL server accepts connections from Azure-hosted clients, because
-  Container Apps on the consumption plan has no fixed outbound address. It
-  requires TLS, and the app verifies the server's certificate
-  (`postgresSslMode=verify-full`). Moving both into a virtual network would
-  remove the public endpoint.
+- **Without `PRIVATE_NETWORKING`** the PostgreSQL server has a public endpoint
+  that accepts any Azure-hosted client, any tenant's, because Container Apps
+  without a virtual network has no fixed outbound address. TLS and the password
+  are all that protect it (the app verifies the server's certificate,
+  `postgresSslMode=verify-full`). **Set `PRIVATE_NETWORKING=true` for a new
+  install.** An existing install cannot switch in place: the Container Apps
+  environment and the database server must be recreated, so move the data with
+  a backup and restore.
 - One replica at most. Migrations run at startup and would race between
   replicas, and Google Drive's sign-in flow keeps its state in memory.
 - Uploaded images are served only to the account that owns them, and fonts to any

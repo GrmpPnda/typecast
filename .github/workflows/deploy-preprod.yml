@@ -1,0 +1,131 @@
+name: Deploy to pre-prod
+
+# Run by hand: Actions -> "Deploy to pre-prod" -> Run workflow, and pick the
+# branch under "Use workflow from". Tests it, builds an image of it, and rolls
+# that out to the pre-prod install only. Production deploys from main in
+# deploy.yml and is never touched here.
+#
+# Settings come from the GitHub environment "preprod" (see infra/README.md).
+# Its Azure identity is trusted for that environment and holds Contributor on
+# the pre-prod resource group alone, so this workflow cannot reach production
+# even if a setting were missing and fell back to the repository's.
+on:
+  workflow_dispatch:
+
+# One pre-prod rollout at a time; a newer one waits rather than cancelling.
+concurrency:
+  group: deploy-preprod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Naming bash gets "-eo pipefail".
+    shell: bash
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: Build and publish image
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image name
+        id: ref
+        # Tagged by commit only: never :latest, which is main's build and what a
+        # new production install starts from.
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          build-args: TYPECAST_VERSION=${{ github.sha }}
+          tags: ${{ steps.ref.outputs.image }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=GPL-3.0-or-later
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Roll out to pre-prod
+    needs: image
+    runs-on: ubuntu-latest
+    environment: preprod
+    permissions:
+      contents: read
+      id-token: write  # federated sign-in to Azure; no stored Azure secret
+    env:
+      DEPLOY_TARGET: ${{ vars.DEPLOY_TARGET }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID || secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID || secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID || secrets.AZURE_SUBSCRIPTION_ID }}
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || secrets.AZURE_RESOURCE_GROUP }}
+      APP_NAME: ${{ vars.AZURE_CONTAINERAPP_NAME || 'typecast' }}
+      IMAGE: ${{ needs.image.outputs.image }}
+    steps:
+      - name: Check configuration
+        run: |
+          # DEPLOY_TARGET is set in the preprod environment only. Without it,
+          # every other value here could be production's, inherited.
+          if [ "$DEPLOY_TARGET" != preprod ]; then
+            echo "::error title=Not the preprod environment::DEPLOY_TARGET is '${DEPLOY_TARGET}', not 'preprod'. See infra/README.md, Pre-prod."
+            exit 1
+          fi
+          missing=()
+          [ -n "$AZURE_CLIENT_ID" ]       || missing+=("AZURE_CLIENT_ID")
+          [ -n "$AZURE_TENANT_ID" ]       || missing+=("AZURE_TENANT_ID")
+          [ -n "$AZURE_SUBSCRIPTION_ID" ] || missing+=("AZURE_SUBSCRIPTION_ID")
+          [ -n "$RESOURCE_GROUP" ]        || missing+=("AZURE_RESOURCE_GROUP")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error title=Missing configuration::Not set: ${missing[*]}"
+            exit 1
+          fi
+          echo "Deploying ${GITHUB_REF_NAME} (${GITHUB_SHA::7}) to resource group ${RESOURCE_GROUP}"
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+      - name: Point the app at the new image
+        run: |
+          az containerapp update \
+            --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
+            --image "$IMAGE" --output none
+      - name: Wait for the new revision to answer
+        # The app scales to zero, so the first request also wakes it and runs any
+        # migrations against pre-prod's copy of the data.
+        run: |
+          fqdn=$(az containerapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" \
+                   --query properties.configuration.ingress.fqdn --output tsv)
+          for _ in $(seq 1 60); do
+            version=$(curl -fsS "https://${fqdn}/api/health" | jq -r .version || true)
+            if [ "$version" = "$GITHUB_SHA" ]; then
+              echo "Live at https://${fqdn} (${version})"
+              echo "### Pre-prod is running \`${GITHUB_REF_NAME}\` (${GITHUB_SHA::7})" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "waiting: serving ${version:-nothing yet}"
+            sleep 10
+          done
+          echo "::error::https://${fqdn} did not start serving ${GITHUB_SHA} within 10 minutes"
+          az containerapp logs show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --tail 100 || true
+          exit 1
