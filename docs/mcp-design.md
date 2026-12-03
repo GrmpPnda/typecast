@@ -371,6 +371,8 @@ Editor paths verified in frontend router: /work/{work_id}/chapter/{chapter_id}, 
 | D6 | Exact migration strategy for old comments/history and archive exclusions/restore epoch | Implementation agent; before writes |
 | D7 | Approval UX for external direct prose mutations; defer direct writes if not viable | Maintainer; Phase 3 |
 | D8 | Canon distinction beyond existing work/scene status, edition snapshots and Codex revisions | Maintainer; Phase 4 |
+| D9 | Grant breadth for read-only phases (see 12.5 A3) | Maintainer; Phase 0 |
+| D10 | Phase 2 anchor guard: content hash or revision counter (see 12.5 A4) | Maintainer; before Phase 2 |
 
 Maintain this log alongside the source; a proposed design does not override later explicit maintainer decisions. If an implementation changes an external tool contract, update this document, schema tests, client compatibility notes and migration plan in the same PR.
 
@@ -385,3 +387,115 @@ External documentation checked 2026-12-03; recheck during implementation because
 - [OpenAI: custom MCP server connections](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) — direct connection entitlement.
 - [OpenAI: ChatGPT Sites availability](https://help.openai.com/en/articles/20001339-creating-and-using-chatgpt-sites) and [Site-hosted plugins](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites) — candidate personal-plan adapter.
 - [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728), [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707), [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636), [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700) — protected-resource discovery, resource indicators, PKCE and OAuth security best practices.
+
+## 12. Implementation review (2026-12-03)
+
+**Reviewer:** the maintainer's VS Code implementation assistant, against `main` at `441413a` plus the unmerged `demo-data` branch.
+**Purpose:** findings, proposed amendments, and a concrete Phase 0 plan for the maintainer and ChatGPT to accept or reject. Nothing below is implemented yet. Where this section and sections 1 to 11 disagree, sections 1 to 11 stand until the maintainer accepts an amendment and section 10 records it.
+
+### 12.1 Changes since the documented baseline
+
+- `main` gained a pre-prod install (`441413a`): a separate resource group, database, secret key, and Azure identity, deployed by hand from any branch with the "Deploy to pre-prod" workflow. It runs with private networking (database without a public endpoint). It holds only demo content (`scripts/dev/seed-demo.py`), by maintainer decision. **This is the staging environment section 7 asks for**, and the only place Phase 0 should be switched on.
+- No change since `79ef7fa` touches the code paths in section 2. The baseline table remains accurate, and the `requires-python >=3.11` statement in ADR-01 matches `backend/pyproject.toml`.
+- This branch is based on `79ef7fa`. Rebase it on `main` before any code lands on it, or start the implementation from `main`.
+
+### 12.2 Client route: ChatGPT Plus (D4)
+
+The maintainer uses ChatGPT **Plus**. OpenAI's documentation, rechecked 2026-12-03:
+
+| Route | Plus | Source |
+|---|---|---|
+| Direct custom MCP connection | Not documented for Plus. Business and Enterprise/Edu have read and write; Pro has read/fetch only | help.openai.com 12584461 |
+| ChatGPT Sites | Available on Plus | help.openai.com 20001339 |
+| Site-hosted MCP plugin | Available wherever Sites is; private to the owner on personal plans | help.openai.com 20001547 |
+| Site secrets and environment variables | Supported; readable by anyone who can edit the Site | help.openai.com 20001339 |
+| Outbound HTTPS from a Site to an external API | Implied ("check how the Site will connect to it") but **not documented** | help.openai.com 20001547 |
+
+Conclusions:
+
+1. On Plus, ChatGPT talks only to an MCP server **hosted in a Site**. Typecast's own `/mcp` cannot be added to ChatGPT directly.
+2. The whole ChatGPT route depends on one undocumented capability: outbound HTTPS from the Site runtime. **That is the first Phase 0 gate**, and it is tested in ChatGPT before any Typecast code is written (12.6, step 0).
+3. **Amendment A1: the Site is a relay, not a second API.** Verified locally (12.4): with the SDK's stateless JSON mode, a tool call is one self-contained HTTPS POST to `/mcp` (`{"method": "tools/call", ...}`), with no prior `initialize` and no session. The Site's MCP server can therefore forward `tools/list` and `tools/call` to Typecast's native `/mcp` unchanged. This removes the separate "narrow editorial endpoints" of ADR-05: Typecast has one adapter, its native MCP server, and every client (Site relay, SDK client, VS Code, any future direct ChatGPT connection) reaches the same tools under the same authorization.
+4. The relay must hold no manuscript data and no logic beyond forwarding. It caches nothing and adds no tools. Typecast remains the only policy point.
+
+### 12.3 Authentication for the relay (D3)
+
+The relay is a server-side caller holding a credential, not a browser running an interactive OAuth flow. The ChatGPT "connected apps" mechanism in the Sites documentation covers listed third-party apps; there is no documented way to register Typecast as one.
+
+**Amendment A2: Entra ID client-credentials tokens, bound to one Typecast account by an explicit grant.**
+
+- Register a Typecast API application in Entra (one per install: production and pre-prod separately) with application ID URI `api://<app-id>` and an app role `Typecast.Read` (later `Typecast.Comment`, and so on, mirroring the scopes in 4.2).
+- Register a separate client application, "Typecast ChatGPT relay", and assign it the role. Its client secret goes into the Site's secrets. The relay requests a token from Entra's token endpoint with `scope=api://<app-id>/.default` and sends it to `/mcp` as a bearer token.
+- Typecast verifies the token as section 4.1 requires: RS256 from the tenant's JWKS (the discovery and JWKS caching in `services/oidc.py` and `services/sso.py` is reused), exact issuer for the configured tenant, audience equal to the API application ID URI, `exp` and `nbf`, and `roles` containing the required role. It then requires `azp`/`appid` to be an allowed client and looks up an **active integration grant** for (issuer, subject = the client's service principal object ID). The grant names the Typecast account. No grant, revoked grant, or inactive account means 401.
+- Why this rather than alternatives:
+  - It uses an established authorization server (ADR-03). Rotation, expiry, and revocation happen in Entra, and the grant row gives Typecast its own revocation.
+  - A Typecast-minted API token would be simpler, but it is a credential Typecast invents and must secure itself, which ADR-03 rules out.
+  - A shared service identity is what ADR-05 forbids. Here each relay client is bound to exactly one author by an explicit grant, and Typecast checks that binding on every call.
+- Accepted limitation: the token represents the relay application, not an interactive user session. The binding to the author is the grant, which the author creates in Typecast while signed in. Phase 0 grants read-only roles only. Any write role needs its own review of whether an app-only token is acceptable for that capability.
+- The same verifier serves native clients that can do authorization code + PKCE against Entra with a pre-registered client (Entra has no dynamic client registration). That path gives a delegated user token (`scp` instead of `roles`, `oid` equals the user). Phase 0 builds the verifier so both token kinds resolve through a grant. It **tests only** the client-credentials kind, because that is the one ChatGPT Plus needs.
+- The relay needs outbound HTTPS to `login.microsoftonline.com` as well as to Typecast, so step 0 tests both.
+
+### 12.4 SDK validation (D5)
+
+Verified in a scratch environment pinned to this repository's lock (FastAPI 0.143.0, Starlette 1.7.0, Pydantic 2.14.0, AnyIO 4.15.1, Uvicorn 0.54.0, PyJWT 2.15.1, python-multipart 0.0.32, cryptography 50.0.2):
+
+| Check | Result |
+|---|---|
+| `mcp==2.3.0` (latest; `requires-python >=3.10`) resolves alongside the pins | Yes; `pip check` clean |
+| New transitive packages | `mcp-types`, `httpx2` (the SDK's HTTP client; coexists with `httpx` 0.28), `sse-starlette`, `jsonschema`, `opentelemetry-api` |
+| API | v2 renamed `FastMCP` to `mcp.server.mcpserver.MCPServer`. The server is built with `streamable_http_app(streamable_http_path=, stateless_http=, json_response=, transport_security=, max_request_body_size=)` and runs `session_manager.run()` inside the parent lifespan |
+| SDK client: initialize, tools/list, tools/call | Works; negotiated protocol `2025-11-25`; structured content returned |
+| Missing or invalid bearer token | 401 with `WWW-Authenticate: Bearer ... resource_metadata="<base>/.well-known/oauth-protected-resource/mcp"` |
+| RFC 9728 metadata | Served at the path-specific well-known URL, with `resource`, `authorization_servers`, `scopes_supported`, `bearer_methods_supported` |
+| Host header not in `allowed_hosts` | 421 (DNS rebinding protection on by default) |
+| `POST /mcp/` with a trailing slash | 307 to `/mcp`. Clients must use the exact URL; document it |
+| Single-request `tools/call` with no `initialize` (stateless JSON) | 200 with the result. This is the basis of A1 |
+
+Implementation notes from the smoke test:
+
+- The SDK's sub-application owns its own routes (`/mcp` and `/.well-known/oauth-protected-resource/mcp`). Mounted at `/`, it would shadow `SinglePageApp`. Insert its two routes into the FastAPI router explicitly, ahead of the SPA fallback, and test that `/` and `/settings` still serve the frontend.
+- `TokenVerifier.verify_token` returns an `AccessToken`. Typecast's actor (user ID, grant ID, scopes) must be carried in a request-local context variable set by the verifier and read by tools, never by a tool argument. Existing precedent: `ai_tools._owner_id()`.
+- `allowed_hosts` must list the custom hostname and the default Container Apps hostname of each install. `TYPECAST_FORCE_HTTPS` already redirects plain HTTP, and `/mcp` stays HTTPS only.
+- Dependency placement: a `mcp` optional extra, installed by both Dockerfiles. `test_every_third_party_import_is_a_declared_dependency` accepts only base dependencies and the `postgres` extra, so it must learn the new extra. The lock is regenerated with `backend/scripts/lock-deps.sh`.
+
+### 12.5 Simplifications proposed
+
+| ID | Proposal | Reason |
+|---|---|---|
+| A3 | Phase 0 and 1 grants are whole-library and read-only (`library:read`, `manuscript:read`, `codex:read`, `comments:read`). Per-work grants arrive with the first write scope | Single-author install; the per-work machinery adds a table, filtering on every query, and snapshot rules, and protects nothing while access is read-only to the owner's own library |
+| A4 | Phase 2 binds comments to a **content hash** (SHA-256 of the exact Markdown) instead of an integer revision. The comment transaction re-reads the scene, compares the hash, and validates the exact unique anchor. The revision counter, all-writer compare-and-swap, and editor conflict handling move to Phase 3, where prose writes need them | Comments do not change prose, so the guarantee Phase 2 needs is "this anchor exists in the text the assistant read", which a hash comparison inside the transaction gives. This removes the frontend work from Phase 2 |
+| A5 | `review_chapter` is not offered as a tool until Phase 3. Clients loop over `review_scene` | Section 5.4 already allows this. Saying so explicitly avoids advertising chapter atomicity early |
+
+Unchanged and endorsed: review-first writes, no administrator exemption, NOT_FOUND for unauthorized IDs, no fuzzy anchoring on external writes, flags off by default, and every Phase 3 control before any prose write.
+
+### 12.6 Phase 0 plan
+
+Phase 0 delivers a feature-flagged, authenticated `/mcp` with two synthetic-safe tools (`get_profile`, `list_works`), proven from an SDK client and, if step 0 passes, from ChatGPT through a Site relay. It is enabled on pre-prod only.
+
+**Step 0: client feasibility, in ChatGPT, before Typecast code (maintainer + ChatGPT).** Build a private Site with an MCP server exposing one tool that performs `GET https://<pre-prod host>/api/health` and returns the JSON. Publish it, install the plugin, and call it from a Plus chat. Then add a second tool that requests an Entra client-credentials token, using a throwaway app registration and a secret in the Site's secrets, and returns only the token's expiry. Record the results here (secret storage, outbound HTTPS to both hosts, plugin invocation, republish behavior). **If outbound HTTPS fails, stop the ChatGPT route** and continue Phase 0 for SDK and VS Code clients only.
+
+**Steps 1 to 7: Typecast, one branch from `main`, flag off by default.**
+
+| # | Deliverable | Detail |
+|---|---|---|
+| 1 | Dependency | `mcp==2.3.0` as the `mcp` extra; lock regenerated; both Dockerfiles install it; import-declaration test updated |
+| 2 | Configuration | `TYPECAST_MCP_ENABLED` (default 0), `TYPECAST_MCP_RESOURCE_URL`, `TYPECAST_MCP_TENANT`, `TYPECAST_MCP_AUDIENCE`, `TYPECAST_MCP_ALLOWED_CLIENTS`, `TYPECAST_MCP_ALLOWED_HOSTS`. Startup refuses `ENABLED=1` with any of them missing, or in local auth mode |
+| 3 | Grant model | Table `integration_grants`: id, user_id (FK, cascade), issuer, subject, client_id, scopes, created_at, expires_at, revoked_at, last_used_at; unique (issuer, subject). Alembic migration. `portable.TABLE_ROLES` marks it **not exported or imported** (credential binding, not content); a restore leaves grants empty |
+| 4 | Grant management | Signed-in author: Settings section to add (paste the relay's service principal object ID), list, and revoke their own grants. No administrator access to other accounts' grants |
+| 5 | Token verifier | `app/mcp/auth.py`: verification per 12.3, reusing the existing JWKS cache; sets the request-local actor; never accepts Typecast browser tokens, ID tokens, cookies, or proxy headers; logs the outcome without the token |
+| 6 | Server and tools | `app/mcp/server.py`: `MCPServer`, stateless JSON, transport security, routes inserted before the SPA fallback, session manager inside the app lifespan. When disabled, `/mcp` answers 404 (never the SPA). Tools: `get_profile` (opaque ID, display name), `list_works` (owner-filtered, deterministic order, limit 25, max 100, editor path). Both read-only, with `readOnlyHint` set |
+| 7 | Tests | Transport (exact route, metadata, 401 challenge, Host rejection, disabled means 404 not HTML, SPA unaffected, lifespan start and stop); auth with a fake tenant and real RSA keys, following `test_oidc.py` (wrong issuer, audience, algorithm, expired, not yet valid, missing role, disallowed client, no grant, revoked grant, inactive user, Typecast session token refused, local mode refuses to enable); isolation (two accounts plus an administrator; each sees only its own works through `list_works`) |
+
+**Step 8: pre-prod (maintainer approves each Azure change).** Entra: a "Typecast API (pre-prod)" app registration with the `Typecast.Read` role, and a "Typecast ChatGPT relay" client assigned to it. Pre-prod environment variables enable MCP. The author creates the grant in pre-prod Settings. Verify anonymous 401 and the metadata from the internet, then an SDK client with a client-credentials token, then the Site relay calling `list_works` and returning the demo series. Production stays disabled.
+
+**Exit gate:** every row of 12.6 step 7 passes in CI; anonymous, wrong-tenant, and ungranted calls are refused on pre-prod; the Site relay result is recorded (proven or blocked); no production change; no real manuscript has passed through any test.
+
+### 12.7 Decisions requested
+
+| ID | Question | Proposed answer |
+|---|---|---|
+| D3 | Authorization server | Entra ID, client credentials for the relay, grant-bound (A2) |
+| D4 | ChatGPT route | Site-hosted relay to native `/mcp` (A1), gated on step 0 |
+| D5 | SDK | `mcp==2.3.0`, as an optional extra |
+| D9 | Grant breadth for read-only phases | Whole library (A3) |
+| D10 | Phase 2 anchor guard | Content hash (A4); counter and compare-and-swap in Phase 3 |
