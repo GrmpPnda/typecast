@@ -61,6 +61,7 @@ uploads/
 content/
 codex/
 typecast-backup-*.zip
+typecast-demo-backup*.zip
 
 # Documentation screenshots are app content, not user data. This exception has
 # to come after the rules above: "uploads/" and "codex/" match at any depth.
