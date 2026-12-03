@@ -282,17 +282,23 @@ key, and Azure identity. Production is not touched by anything below.
    from". It runs the tests, builds an image tagged with the commit (never
    `:latest`), and rolls it out to pre-prod only.
 
-5. **Data**: before loading anything, check that an anonymous request is refused
-   (`curl https://<preprod>/api/works/` must answer 401). Then sign in, and use
-   Settings -> Backup -> **Restore** with a backup downloaded from production.
-   Restore replaces everything, accounts included; stored API keys are dropped,
-   since pre-prod's secret key cannot decrypt them.
+5. **Data**: use demo content, not a copy of production, so a test can never
+   be mistaken for, or leak, the real thing. Check first that an anonymous
+   request is refused (`curl https://<preprod>/api/works/` must answer 401).
+   Then build the demo file and import it with Settings -> Backup -> **Import**:
+
+   ```bash
+   scripts/dev/demo-archive.sh      # writes ~/Downloads/typecast-demo-backup.zip
+   ```
+
+   It starts a throwaway local backend on a scratch database, fills it with
+   `scripts/dev/seed-demo.py`, and downloads that install's backup. Import adds
+   the works to your account and brings no accounts or settings with it.
 
 Pre-prod runs with `PRIVATE_NETWORKING=true`: the Container Apps environment and
 the database share a virtual network, the database has no public endpoint, and
-the uploads storage refuses everything but the app's subnet. Pre-prod runs code
-that has not been reviewed, so keep its data fresh rather than letting a copy of
-your manuscripts sit there, and stop the database when you are not using it:
+the uploads storage refuses everything but the app's subnet. Stop the database
+when you are not using it:
 
 ```bash
 az postgres flexible-server stop  -g typecast-preprod-rg -n <server>   # Azure restarts it after 7 days
