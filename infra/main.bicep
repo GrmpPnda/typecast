@@ -77,12 +77,22 @@ param privateNetworking bool = false
 @description('Address space of that virtual network.')
 param vnetAddressPrefix string = '10.20.0.0/16'
 
+@description('Entra ID application ID URI or client ID that MCP access tokens must be issued for (the Typecast API app registration). Empty: MCP stays off. See docs/mcp-design.md.')
+param mcpAudience string = ''
+
+@description('Comma-separated application (client) IDs allowed to call /mcp, such as the ChatGPT relay.')
+param mcpAllowedClients string = ''
+
+@description('Directory (tenant) ID that issues MCP access tokens. Defaults to the subscription\'s.')
+param mcpTenantId string = subscription().tenantId
+
 @description('Registry credentials, only for a private image. Leave empty for a public ghcr.io package.')
 param registryUsername string = ''
 @secure()
 param registryPassword string = ''
 
 var microsoft = !empty(microsoftClientId)
+var mcp = !empty(mcpAudience)
 var google = !empty(googleClientId)
 // A managed certificate can only be issued for a hostname already attached to
 // the app, and the app can only serve HTTPS on it once the certificate exists.
@@ -354,6 +364,20 @@ var microsoftEnv = microsoft
       { name: 'TYPECAST_MICROSOFT_TENANT', value: tenantId }
     ]
   : []
+// The app's own hostnames, for MCP's Host-header check. The default one is built
+// from the environment's domain because the app cannot reference itself.
+var defaultHost = '${appName}.${containerEnv.properties.defaultDomain}'
+var mcpHost = customDomain ? customHostname : defaultHost
+var mcpEnv = mcp
+  ? [
+      { name: 'TYPECAST_MCP_ENABLED', value: '1' }
+      { name: 'TYPECAST_MCP_RESOURCE_URL', value: 'https://${mcpHost}/mcp' }
+      { name: 'TYPECAST_MCP_TENANT', value: mcpTenantId }
+      { name: 'TYPECAST_MCP_AUDIENCE', value: mcpAudience }
+      { name: 'TYPECAST_MCP_ALLOWED_CLIENTS', value: mcpAllowedClients }
+      { name: 'TYPECAST_MCP_ALLOWED_HOSTS', value: customDomain ? '${customHostname},${defaultHost}' : defaultHost }
+    ]
+  : []
 var googleEnv = google
   ? [
       { name: 'TYPECAST_GOOGLE_CLIENT_ID', value: googleClientId }
@@ -396,7 +420,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json('0.5')
             memory: '1Gi'
           }
-          env: concat(baseEnv, adminEnv, microsoftEnv, googleEnv)
+          env: concat(baseEnv, adminEnv, microsoftEnv, googleEnv, mcpEnv)
           volumeMounts: [{ volumeName: 'data', mountPath: '/data' }]
           probes: [
             {
@@ -472,5 +496,6 @@ output requestedCertificateId string = requestCertificate ? certificate.id : ''
 output postgresServer string = postgres.properties.fullyQualifiedDomainName
 output storageAccount string = storage.name
 output privateNetworking bool = privateNetworking
+output mcpUrl string = mcp ? 'https://${mcpHost}/mcp' : ''
 @description('Value for the asuid TXT record that proves ownership of customHostname.')
 output domainVerificationId string = containerEnv.properties.customDomainConfiguration.customDomainVerificationId

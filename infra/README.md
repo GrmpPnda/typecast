@@ -299,6 +299,24 @@ az postgres flexible-server stop  -g typecast-preprod-rg -n <server>   # Azure r
 az postgres flexible-server start -g typecast-preprod-rg -n <server>
 ```
 
+## MCP for external AI clients (optional)
+
+`/mcp` lets an external assistant read the author's library through the Model
+Context Protocol (design: `docs/mcp-design.md`). It is off unless all of these
+are set, in the target's GitHub variables:
+
+| Variable | Value |
+|---|---|
+| `MCP_AUDIENCE` | The Typecast API app registration's application ID URI or client ID |
+| `MCP_ALLOWED_CLIENTS` | Comma-separated client IDs allowed to call, such as a ChatGPT relay |
+| `MCP_TENANT_ID` | Optional; the directory that issues tokens (default: the subscription's) |
+
+Access tokens are Entra ID tokens for that audience carrying the `Typecast.Read`
+app role. A token alone is not enough: the author must also add the client under
+Settings -> AI integrations, which binds it to their account. Revoking it there
+takes effect on the next call. Grants never travel in backups, and a restore
+leaves none. Enable it on pre-prod first.
+
 ## Security notes
 
 - **Without `PRIVATE_NETWORKING`** the PostgreSQL server has a public endpoint

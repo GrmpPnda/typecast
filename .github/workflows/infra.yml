@@ -120,6 +120,10 @@ jobs:
           CUSTOM_HOSTNAME: ${{ vars.CUSTOM_HOSTNAME }}
           # "true" puts the environment and database in a virtual network.
           PRIVATE_NETWORKING: ${{ vars.PRIVATE_NETWORKING || 'false' }}
+          # Set all three to switch on /mcp (docs/mcp-design.md). Unset: off.
+          MCP_AUDIENCE: ${{ vars.MCP_AUDIENCE }}
+          MCP_ALLOWED_CLIENTS: ${{ vars.MCP_ALLOWED_CLIENTS }}
+          MCP_TENANT_ID: ${{ vars.MCP_TENANT_ID }}
         run: |
           # Keep whatever image is running, so re-applying the template never
           # swaps pre-prod's branch build for main's. A new install starts on
@@ -158,6 +162,8 @@ jobs:
               --arg postgresLocation "$POSTGRES_LOCATION" --arg location "$AZURE_LOCATION" \
               --arg customHostname "$CUSTOM_HOSTNAME" --arg customHostnameCertificateId "$2" \
               --argjson privateNetworking "$PRIVATE_NETWORKING" \
+              --arg mcpAudience "$MCP_AUDIENCE" --arg mcpAllowedClients "$MCP_ALLOWED_CLIENTS" \
+              --arg mcpTenantId "$MCP_TENANT_ID" \
               '{"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
                 contentVersion: "1.0.0.0",
                 parameters: ($ARGS.named | with_entries(select(.value != "")) | with_entries(.value = {value: .value}))}' > "$params"
