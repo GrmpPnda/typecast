@@ -499,3 +499,20 @@ Phase 0 delivers a feature-flagged, authenticated `/mcp` with two synthetic-safe
 | D5 | SDK | `mcp==2.3.0`, as an optional extra |
 | D9 | Grant breadth for read-only phases | Whole library (A3) |
 | D10 | Phase 2 anchor guard | Content hash (A4); counter and compare-and-swap in Phase 3 |
+
+### 12.8 Status (2026-12-04)
+
+- **Step 0 passed** (maintainer report, 2026-12-04): a private Site-hosted MCP relay on ChatGPT Plus is operational, and its feasibility tests passed: outbound HTTPS from the Site to pre-prod, and the Entra token request. Pre-prod's request log records neither user agents nor client addresses, so the relay's calls cannot be told apart from health probes there; the result rests on the maintainer's test. The relay's address is kept out of this repository.
+- **Steps 1 to 7 implemented** on branch `mcp-phase0` (not merged, not deployed):
+  - The SDK is the `mcp` extra (`mcp==2.3.0`, eight new locked packages, no other version changes).
+  - `app/mcp_server/` holds the config, the token verifier per 12.3, and the server with `get_profile` and `list_works`.
+  - New: the `integration_grants` table and migration `f3a91c7d2e58`, plus a `LOCAL` backup role, so grants are never exported and a restore leaves none.
+  - `/api/integrations` and a Settings section let authors add, list, and revoke their own grants.
+  - `tests/test_mcp.py` has 55 tests, covering every 12.6 step 7 case. Mutation checks confirm the suite fails without the issuer check, the client allow list, revocation, the active-account check, the scope intersection, the owner filter, the export exclusion, and the SPA exclusion. The full suite passes (825).
+- **Template:** `mcpAudience`, `mcpAllowedClients`, and `mcpTenantId` switch MCP on per install. A what-if against production is identical to the current template (MCP stays off there).
+- **Step 8 (pre-prod) needs, in order:**
+  1. An Entra "Typecast API (pre-prod)" app registration with app role `Typecast.Read` and `requestedAccessTokenVersion: 2`.
+  2. A relay client app assigned that role.
+  3. The preprod environment's `MCP_AUDIENCE` and `MCP_ALLOWED_CLIENTS` variables, and the branch deployed with "Deploy to pre-prod".
+  4. The grant added in pre-prod Settings, using the relay's service principal object ID.
+  5. The relay pointed at pre-prod's `/mcp`, with its Entra token in the `Authorization` header.
