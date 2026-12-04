@@ -40,6 +40,7 @@ from app.models.codex_image import CodexImage
 from app.models.comment import Comment
 from app.models.conversation import Conversation
 from app.models.image import Image
+from app.models.integration_grant import IntegrationGrant
 from app.models.scene import Scene
 from app.models.section import Section
 from app.models.series import Series
@@ -91,6 +92,8 @@ def _owner_query(kind: str, resource_id: uuid.UUID):
         return select(Work.user_id).join(Image, Image.work_id == Work.id).where(
             Image.id == resource_id
         )
+    if kind == "integration_grant":
+        return select(IntegrationGrant.user_id).where(IntegrationGrant.id == resource_id)
     if kind == "codex_image":
         return (
             select(CodexEntry.user_id)
@@ -111,6 +114,7 @@ _LABELS = {
     "section": "Section",
     "image": "Image",
     "codex_image": "Codex image",
+    "integration_grant": "Integration",
 }
 
 
@@ -152,6 +156,7 @@ _KIND_BY_PARAM = {
     "section_id": "section",
     "conversation_id": "conversation",
     "entry_id": "codex_entry",
+    "grant_id": "integration_grant",
 }
 # Not resource IDs owned by an account: install-wide resources, accounts, and
 # the sign-in provider name.

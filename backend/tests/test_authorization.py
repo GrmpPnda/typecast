@@ -38,6 +38,7 @@ from app.models.comment import Comment
 from app.models.conversation import Conversation
 from app.models.font import Font
 from app.models.image import Image
+from app.models.integration_grant import IntegrationGrant
 from app.models.profile import Profile, ProfileFormat
 from app.models.scene import Scene
 from app.models.section import Section, SectionPlacement, SectionType
@@ -196,8 +197,12 @@ async def two_accounts(session_factory):
     font = Font(id=uuid.uuid4(), filename="f.ttf", original_name="f.ttf", family_name="F",
                 mime_type="font/ttf", size_bytes=1)
     profile = Profile(id=uuid.uuid4(), name="Custom", format=ProfileFormat.PDF)
+    grant = IntegrationGrant(id=uuid.uuid4(), user_id=alice.id, issuer="https://issuer.example",
+                             subject=str(uuid.uuid4()), label="Alice's relay",
+                             scopes=["library:read"])
     for batch in (
         (alice, bob, font, profile),
+        (grant,),
         (series, entry),
         (work,),
         (chapter, section, image, association, codex_image, conversation),
@@ -211,6 +216,7 @@ async def two_accounts(session_factory):
         "conversation_id": conversation.id, "entry_id": entry.id,
         "image_id": image.id, "codex_image_id": codex_image.id,
         "font_id": font.id, "profile_id": profile.id, "user_id": alice.id,
+        "grant_id": grant.id,
     }
     return alice, bob, ids
 

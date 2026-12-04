@@ -21,6 +21,7 @@ import {
   KeyRound,
   Shield,
   UserPlus,
+  Plug,
   Users,
 } from "lucide-react";
 import {
@@ -32,6 +33,12 @@ import {
 import { listFonts, uploadFont, deleteFont } from "@/api/fonts";
 import { listConfig, updateConfig, fetchBedrockModels, fetchBedrockImageModels, BedrockModel } from "@/api/config";
 import { downloadBackup, importBackup, restoreBackup } from "@/api/backup";
+import {
+  createIntegrationGrant,
+  getIntegrationStatus,
+  listIntegrationGrants,
+  revokeIntegrationGrant,
+} from "@/api/integrations";
 import { listVoices, PollyVoice } from "@/api/narration";
 import {
   getDriveStatus,
@@ -1791,6 +1798,7 @@ export default function Settings() {
       </>)}
 
       <AccountSection />
+      <IntegrationsSection />
       <UsersSection />
       <ThemeSection />
       {isAdmin && (
@@ -1804,6 +1812,134 @@ export default function Settings() {
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * External AI clients (MCP) that may read this author's library. Shown only when
+ * the server has MCP switched on. Each grant binds one client, identified by its
+ * Entra ID service principal, to this account; revoking it takes effect on the
+ * client's next call.
+ */
+function IntegrationsSection() {
+  const queryClient = useQueryClient();
+  const { data: status } = useQuery({ queryKey: ["integrations", "status"], queryFn: getIntegrationStatus });
+  const { data: grants = [] } = useQuery({
+    queryKey: ["integrations", "grants"],
+    queryFn: listIntegrationGrants,
+    enabled: !!status?.enabled,
+  });
+  const [label, setLabel] = useState("");
+  const [subject, setSubject] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const create = useMutation({
+    mutationFn: () =>
+      createIntegrationGrant({ label: label.trim(), subject: subject.trim(), client_id: clientId.trim() || undefined }),
+    onSuccess: () => {
+      setLabel("");
+      setSubject("");
+      setClientId("");
+      setError(null);
+      queryClient.invalidateQueries({ queryKey: ["integrations", "grants"] });
+    },
+    onError: (err) => setError(apiError(err, "Could not add the integration.")),
+  });
+  const revoke = useMutation({
+    mutationFn: (id: string) => revokeIntegrationGrant(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["integrations", "grants"] }),
+    onError: (err) => setError(apiError(err, "Could not revoke the integration.")),
+  });
+
+  if (!status?.enabled) return null;
+  const guid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+  const canAdd =
+    label.trim().length > 0 && guid.test(subject.trim()) && (!clientId.trim() || guid.test(clientId.trim()));
+  const input =
+    "w-full min-w-0 px-3 py-2 bg-tc-hover border border-tc-strong rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-tc-accent";
+
+  return (
+    <section className="mb-10">
+      <div className="flex items-center gap-2 mb-4">
+        <Plug size={18} className="text-tc-muted" />
+        <h2 className="text-lg font-semibold">AI integrations</h2>
+      </div>
+      <div className="bg-tc-overlay/50 border border-tc-subtle rounded-lg p-6 space-y-4">
+        <p className="text-xs text-tc-muted">
+          Let an external AI assistant read your library through MCP at{" "}
+          <span className="text-tc-secondary break-all">{status.resource_url}</span>. Access is read-only, and limited
+          to your own works.
+        </p>
+
+        {grants.length > 0 && (
+          <ul className="divide-y divide-tc-subtle border border-tc-subtle rounded-lg">
+            {grants.map((g) => (
+              <li key={g.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-sm">
+                <div className="min-w-0 flex-1">
+                  <div className={g.revoked_at ? "text-tc-muted line-through" : "text-tc-primary"}>{g.label}</div>
+                  <div className="text-xs text-tc-muted break-all">
+                    Client {g.subject}
+                    {" \u00b7 "}
+                    {g.revoked_at
+                      ? `revoked ${new Date(g.revoked_at).toLocaleDateString()}`
+                      : g.last_used_at
+                        ? `last used ${new Date(g.last_used_at).toLocaleString()}`
+                        : "not used yet"}
+                  </div>
+                </div>
+                {!g.revoked_at && (
+                  <button
+                    onClick={() => {
+                      if (confirm(`Revoke "${g.label}"? It loses access on its next request.`)) revoke.mutate(g.id);
+                    }}
+                    className="px-3 py-1.5 text-xs border border-tc-strong rounded-lg hover:bg-tc-hover"
+                  >
+                    Revoke
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <form
+          className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (canAdd) create.mutate();
+          }}
+        >
+          <div className="sm:col-span-2">
+            <label className="block text-xs text-tc-muted mb-1">Name</label>
+            <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="ChatGPT relay" className={input} />
+          </div>
+          <div>
+            <label className="block text-xs text-tc-muted mb-1">Service principal object ID</label>
+            <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="00000000-0000-0000-0000-000000000000" className={input} />
+          </div>
+          <div>
+            <label className="block text-xs text-tc-muted mb-1">Application (client) ID, optional</label>
+            <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="00000000-0000-0000-0000-000000000000" className={input} />
+          </div>
+          <p className="sm:col-span-2 text-xs text-tc-muted">
+            Both IDs are on the client&rsquo;s Enterprise application page in Microsoft Entra ID. Only clients the
+            server allows can be used.
+          </p>
+          {error && <p className="sm:col-span-2 text-xs text-tc-error">{error}</p>}
+          <div className="sm:col-span-2">
+            <button
+              type="submit"
+              disabled={!canAdd || create.isPending}
+              className="flex items-center gap-2 px-3 py-2 bg-tc-accent hover:bg-tc-accent-hover disabled:opacity-50 rounded-lg text-sm font-medium transition-colors"
+            >
+              <Plus size={14} />
+              {create.isPending ? "Adding..." : "Add integration"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
   );
 }
 

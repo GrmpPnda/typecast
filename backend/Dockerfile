@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY pyproject.toml requirements.lock ./
 # The lock pins every version to what the test suite ran against.
-RUN pip install --no-cache-dir --prefix=/install -c requirements.lock .
+RUN pip install --no-cache-dir --prefix=/install -c requirements.lock ".[mcp]"
 
 # Stage 2: Runtime
 FROM python:3.12-slim

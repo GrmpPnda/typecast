@@ -61,6 +61,10 @@ logger = logging.getLogger(__name__)
 CONTENT = "content"  # belongs to the works being moved; refused if already present
 SHARED = "shared"  # install-wide (profiles, fonts, settings); added only where absent
 ACCOUNT = "account"  # never merged: the importing account owns everything instead
+# Credentials bound to this install (external-client grants): never exported,
+# never loaded. A restore empties the table like every other and refills it
+# with nothing, so no client keeps access across a restore.
+LOCAL = "local"
 
 TABLE_ROLES: dict[str, str] = {
     "series": CONTENT,
@@ -79,6 +83,7 @@ TABLE_ROLES: dict[str, str] = {
     "fonts": SHARED,
     "app_config": SHARED,
     "users": ACCOUNT,
+    "integration_grants": LOCAL,
 }
 
 # Settings that must not travel between installs on a merge. Secrets are
@@ -204,6 +209,9 @@ async def export_rows(conn: AsyncConnection) -> dict[str, list[dict]]:
     """Every row of every table, JSON-ready."""
     exported: dict[str, list[dict]] = {}
     for table in tables_in_load_order():
+        if TABLE_ROLES.get(table.name) == LOCAL:
+            logger.debug("Not exporting %s: bound to this install", table.name)
+            continue
         result = await conn.execute(select(table))
         rows = [
             {col.name: encode_value(col, row[col.name]) for col in table.columns}
@@ -366,6 +374,12 @@ async def replace_rows(
     for table in reversed(tables_in_load_order()):
         await conn.execute(delete(table))
     for table in tables_in_load_order():
+        if TABLE_ROLES.get(table.name) == LOCAL:
+            # Even a hand-made archive cannot install a grant.
+            if decoded.get(table.name):
+                logger.warning("Ignoring %d %s row(s) in the archive", len(decoded[table.name]), table.name)
+            summary.rows[table.name] = 0
+            continue
         rows = decoded.get(table.name, [])
         await _insert_all(conn, table, rows)
         summary.rows[table.name] = len(rows)

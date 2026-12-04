@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -29,6 +29,7 @@ from app.api import (
     gdrive,
     images,
     imports,
+    integrations,
     narration,
     oidc,
     profiles,
@@ -41,7 +42,8 @@ from app.api import (
 )
 from app.api.deps import get_current_user, require_admin
 from app.api.ownership import enforce_path_ownership
-from app.db.engine import init_db
+from app import mcp_server
+from app.db.engine import async_session_factory, init_db
 from app.logging_config import setup_logging
 from app.middleware import RequestLoggingMiddleware
 
@@ -83,8 +85,17 @@ async def lifespan(app: FastAPI):
         sso.validate_config()
     await init_db()
     logger.info("Database initialized")
-    yield
+    async with AsyncExitStack() as stack:
+        server = getattr(app.state, "mcp_server", None)
+        if server is not None:
+            # The SDK's session manager must run for /mcp to answer, stateless or not.
+            await stack.enter_async_context(server.session_manager.run())
+            logger.info("MCP session manager started")
+        yield
     logger.info("Shutting down Typecast")
+
+
+_NOT_SPA = frozenset({"api", "uploads", "mcp", ".well-known"})
 
 
 class SinglePageApp(StaticFiles):
@@ -95,14 +106,15 @@ class SinglePageApp(StaticFiles):
     with {"detail": "Not Found"}. The compose stack never showed it because its
     nginx has this fallback; the single-container image, which is what Azure
     runs, had none. Unknown /api and /uploads paths still 404, so a typo in an
-    API call is not answered with a web page.
+    API call is not answered with a web page, and so do /mcp and /.well-known:
+    with MCP switched off, a client must get a 404, not the sign-in page.
     """
 
     async def get_response(self, path: str, scope):
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
-            if exc.status_code != 404 or path.split("/", 1)[0] in ("api", "uploads"):
+            if exc.status_code != 404 or path.split("/", 1)[0] in _NOT_SPA:
                 raise
             logger.debug("SPA fallback to index.html for /%s", path)
             return await super().get_response("index.html", scope)
@@ -181,6 +193,7 @@ def create_app() -> FastAPI:
         (ai.router, "/api/ai", "ai"),
         (narration.router, "/api/narration", "narration"),
         (conversations.router, "/api/conversations", "conversations"),
+        (integrations.router, "/api/integrations", "integrations"),
     ):
         app.include_router(router, prefix=prefix, tags=[tag], dependencies=signed_in)
 
@@ -202,6 +215,11 @@ def create_app() -> FastAPI:
         # The deploy workflow polls this until the version matches the commit it
         # just shipped, so it knows the new revision is the one answering.
         return {"status": "ok", "version": os.environ.get("TYPECAST_VERSION", "dev")}
+
+    # Before the SPA fallback, which would otherwise answer /mcp with HTML.
+    from app.services.auth import AUTH_MODE
+
+    mcp_server.install(app, mcp_server.load_settings(), AUTH_MODE, async_session_factory)
 
     if STATIC_DIR and STATIC_DIR.is_dir():
         app.mount("/", SinglePageApp(directory=str(STATIC_DIR), html=True), name="static")

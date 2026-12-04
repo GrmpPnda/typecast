@@ -55,6 +55,12 @@ dependencies = [
 postgres = [
     "asyncpg>=0.29",
 ]
+# The MCP endpoint (app/mcp_server, docs/mcp-design.md). Off unless
+# TYPECAST_MCP_ENABLED=1; both Dockerfiles install it. v2 of the SDK: its v1
+# API (FastMCP) is gone.
+mcp = [
+    "mcp>=2.3,<3",
+]
 dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.23.0",

@@ -215,12 +215,17 @@ def test_every_third_party_import_is_a_declared_dependency():
                 imported.add(node.module.split(".")[0])
 
     project = tomllib.loads((REPO_ROOT / "backend" / "pyproject.toml").read_text())["project"]
-    # Only what a deployment installs counts. The image runs ".[postgres]", so a
+    # Only what a deployment installs counts. The images run ".[postgres,mcp]"
+    # and ".[mcp]" (see test_both_images_install_the_mcp_extra), so a
     # runtime import satisfied solely by [dev] is still missing in production:
     # that is exactly how httpx, which every Google Drive call goes through,
     # ended up absent from the container while the test suite passed.
     extras = project.get("optional-dependencies", {})
-    specs = list(project["dependencies"]) + list(extras.get("postgres", []))
+    specs = (
+        list(project["dependencies"])
+        + list(extras.get("postgres", []))
+        + list(extras.get("mcp", []))
+    )
     declared = {
         spec.split(">")[0].split("<")[0].split("[")[0].split("=")[0].strip().lower()
         for spec in specs
@@ -532,3 +537,17 @@ def test_every_downloaded_font_is_pinned_and_licensed():
     families = {path.split("/")[0] for _, path in entries if path.endswith(".ttf")}
     licensed = {path.split("/")[0] for _, path in entries if path.endswith("/OFL.txt")}
     assert families == licensed, f"fonts redistributed without their licence: {families - licensed}"
+
+
+@pytest.mark.parametrize("dockerfile", ["Dockerfile", "backend/Dockerfile"])
+def test_both_images_install_the_mcp_extra(dockerfile):
+    """app/mcp_server imports the SDK when TYPECAST_MCP_ENABLED=1. An image without
+    the extra would start fine with MCP off and crash the moment it was switched on."""
+    text = (REPO_ROOT / dockerfile).read_text()
+    install = [
+        line for line in text.splitlines() if "pip install" in line and "requirements.lock" in line
+    ]
+    assert install, f"{dockerfile} has no locked pip install"
+    assert any(re.search(r'"\.\[[^"]*\bmcp\b[^"]*\]"', line) for line in install), (
+        f"{dockerfile} does not install the mcp extra"
+    )

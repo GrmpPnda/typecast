@@ -15,10 +15,10 @@ REPO="$(dirname "$BACKEND")"
 
 "$DOCKER" run --rm -v "$REPO:/src" -w /src/backend python:3.12 sh -ec '
   pip install -q --upgrade pip
-  pip install -q -e ".[dev,postgres]"
+  pip install -q -e ".[dev,postgres,mcp]"
   {
     echo "# Exact versions for CI, the container image, and local development, so all three run what the tests ran."
-    echo "# Generated on Linux, Python 3.12: pip install -e \".[dev,postgres]\" && pip freeze --exclude-editable"
+    echo "# Generated on Linux, Python 3.12: pip install -e \".[dev,postgres,mcp]\" && pip freeze --exclude-editable"
     echo "# Regenerate deliberately to take upgrades, then run the full suite. See backend/scripts/lock-deps.sh."
     pip freeze --exclude-editable
   } > requirements.lock.new
