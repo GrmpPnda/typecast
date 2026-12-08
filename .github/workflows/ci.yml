@@ -98,6 +98,15 @@ jobs:
           done
           cat "$RUNNER_TEMP/server.log"
           exit 1
+      - name: MCP library tools agree on PostgreSQL
+        # The read layer must order, filter, and search the same way on both
+        # engines. A separate database, because the suite drops every table.
+        env:
+          PGPASSWORD: typecast
+          TYPECAST_TEST_DATABASE_URL: postgresql+asyncpg://typecast:typecast@localhost:5432/typecast_test
+        run: |
+          createdb -h localhost -U typecast typecast_test
+          python -m pytest -q -p no:cacheprovider tests/test_mcp_library.py
 
   frontend:
     name: Frontend type check and build

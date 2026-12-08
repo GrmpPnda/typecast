@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import AsyncGenerator
 
@@ -39,7 +40,23 @@ async def engine():
     could not observe cascade deletes at all, while Postgres always enforces
     them. That gap hid the fact that deleting a user cascades away every work,
     series, and conversation they own.
+
+    With TYPECAST_TEST_DATABASE_URL set (an asyncpg URL), the tests run on that
+    PostgreSQL database instead, recreating every table per test. CI's Postgres
+    job does this for the suites that must agree on both engines. Never point it
+    at a database whose contents matter: each test drops every table.
     """
+    url = os.environ.get("TYPECAST_TEST_DATABASE_URL", "").strip()
+    if url:
+        eng = create_async_engine(url)
+        async with eng.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(Base.metadata.create_all)
+        yield eng
+        async with eng.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+        await eng.dispose()
+        return
     eng = create_async_engine("sqlite+aiosqlite:///:memory:")
 
     @event.listens_for(eng.sync_engine, "connect")

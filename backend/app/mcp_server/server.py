@@ -1,7 +1,8 @@
 """Typecast's MCP endpoint: Streamable HTTP at exactly /mcp.
 
-Phase 0 of docs/mcp-design.md: two read-only tools behind Entra-issued access
-tokens bound to an account by an integration grant (auth.py). Stateless JSON
+Phases 0 and 1 of docs/mcp-design.md: read-only tools behind Entra-issued
+access tokens bound to an account by an integration grant (auth.py). Every
+tool reads through app.services.library, which filters by the grant's account. Stateless JSON
 mode, so a tool call is one self-contained POST; that is what lets a ChatGPT
 Site relay forward calls unchanged (design 12.2, A1).
 
@@ -13,10 +14,13 @@ them.
 
 from __future__ import annotations
 
+import inspect
+import json
 import logging
+import time
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -24,16 +28,53 @@ from starlette.routing import Route
 
 from app.mcp_server.auth import GRANT_CLAIM, USER_CLAIM, EntraTokenVerifier
 from app.mcp_server.config import MCPSettings
+from app.mcp_server.ratelimit import GrantRateLimiter
 from app.models.user import User
 from app.models.work import Work
+from app.services import library
 
 logger = logging.getLogger("typecast.mcp")
 
 TOOL_CONTRACT_VERSION = "1"
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 25
-# Requests are small JSON-RPC messages in phase 0; the SDK's default is larger.
+# Requests are small JSON-RPC messages; the SDK's default is larger.
 MAX_REQUEST_BYTES = 256 * 1024
+# Whole serialized tool response, envelope and the SDK's text copy included.
+RESPONSE_CAP = 128 * 1024
+TARGET_CHUNK_CHARS = 64 * 1024
+MIN_CHUNK_CHARS = 1024
+
+Limit = Annotated[int, Field(ge=1, le=MAX_LIMIT)]
+Offset = Annotated[int, Field(ge=0, description="Unicode code points")]
+Hash = Annotated[
+    str | None,
+    Field(pattern=r"^sha256:[0-9a-f]{64}$", description="content_hash from the first chunk"),
+]
+
+
+def _error(code: str, message: str, **detail: Any) -> str:
+    """A tool error the client can act on: JSON with a code from the contract."""
+    return json.dumps({"code": code, "message": message, **detail}, default=str)
+
+
+def response_size(result: Any) -> int:
+    """Bytes of the JSON-RPC response the SDK sends for ``result``.
+
+    The SDK returns the structured result and a text copy of it (indented JSON,
+    escaped again inside a JSON string), so both are counted.
+    """
+    text = json.dumps(result, default=str, ensure_ascii=False, indent=2)
+    envelope = {
+        "jsonrpc": "2.0",
+        "id": 0,
+        "result": {
+            "content": [{"type": "text", "text": text}],
+            "structuredContent": result,
+            "isError": False,
+        },
+    }
+    return len(json.dumps(envelope, default=str, ensure_ascii=False).encode("utf-8"))
 
 
 class Profile(BaseModel):
@@ -89,7 +130,7 @@ def _require(actor: _Actor, scope: str) -> None:
     from mcp.server.mcpserver.exceptions import ToolError
 
     if scope not in actor.scopes:
-        raise ToolError(f"FORBIDDEN: this integration lacks the {scope} scope")
+        raise ToolError(_error("FORBIDDEN", f"This integration lacks the {scope} scope."))
 
 
 def build(settings: MCPSettings, session_factory):
@@ -119,14 +160,67 @@ def build(settings: MCPSettings, session_factory):
         ),
     )
 
-    @server.tool(annotations=read_only)
+    def read_tool(fn):
+        # The SDK publishes docstrings verbatim, indentation and all; the catalog
+        # (docs/mcp-tools-v1.json) is a contract, so it gets the cleaned text.
+        return server.tool(annotations=read_only, description=inspect.cleandoc(fn.__doc__ or ""))(
+            fn
+        )
+
+    limiter = GrantRateLimiter()
+    server.typecast_limiter = limiter  # exposed for tests
+
+    def begin(tool: str, scope: str) -> _Actor:
+        actor = _actor()
+        _require(actor, scope)
+        wait = limiter.check(str(actor.grant_id))
+        if wait is not None:
+            raise ToolError(
+                _error("RATE_LIMITED", "Too many calls; slow down.", retry_after_seconds=wait)
+            )
+        return actor
+
+    async def run(tool: str, actor: _Actor, read, *, fit: bool = False) -> dict:
+        """Run ``read(db, max_chars)`` and keep the serialized response under the cap.
+
+        With fit, the chunk length halves until the whole response (structured
+        content plus the SDK's text copy, escaping included) fits RESPONSE_CAP.
+        """
+        started = time.monotonic()
+        max_chars = TARGET_CHUNK_CHARS
+        try:
+            async with session_factory() as db:
+                while True:
+                    result = await read(db, max_chars)
+                    size = response_size(result)
+                    if size <= RESPONSE_CAP or not fit or max_chars <= MIN_CHUNK_CHARS:
+                        break
+                    max_chars = max(MIN_CHUNK_CHARS, max_chars // 2)
+        except library.LibraryError as exc:
+            logger.info("MCP %s for grant %s: %s", tool, actor.grant_id, exc.code)
+            raise ToolError(_error(exc.code, exc.message, **exc.detail)) from None
+        if size > RESPONSE_CAP:
+            logger.warning("MCP %s for grant %s: %d bytes over the cap", tool, actor.grant_id, size)
+            raise ToolError(
+                _error("LIMIT_EXCEEDED", "The result is too large; narrow the request or page it.")
+            )
+        logger.info(
+            "MCP %s for grant %s: %d bytes in %.0fms",
+            tool,
+            actor.grant_id,
+            size,
+            (time.monotonic() - started) * 1000,
+        )
+        return result
+
+    @read_tool
     async def get_profile() -> Profile:
         """The Typecast account this integration acts for, and what it may do."""
-        actor = _actor()
+        actor = begin("get_profile", "library:read")
         async with session_factory() as db:
             user = await db.get(User, actor.user_id)
         if user is None:
-            raise ToolError("NOT_FOUND")
+            raise ToolError(_error("NOT_FOUND", "No account."))
         logger.info("MCP get_profile for grant %s", actor.grant_id)
         return Profile(
             account_id=str(user.id),
@@ -135,18 +229,17 @@ def build(settings: MCPSettings, session_factory):
             scopes=sorted(actor.scopes),
         )
 
-    @server.tool(annotations=read_only)
+    @read_tool
     async def list_works(
         series_id: uuid.UUID | None = None,
-        limit: Annotated[int, Field(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
-        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Limit = DEFAULT_LIMIT,
+        offset: Offset = 0,
     ) -> WorkList:
         """List the author's works, optionally within one series.
 
         Ordered by series, position in the series, then title.
         """
-        actor = _actor()
-        _require(actor, "library:read")
+        actor = begin("list_works", "library:read")
         conditions = [Work.user_id == actor.user_id]
         if series_id is not None:
             conditions.append(Work.series_id == series_id)
@@ -155,24 +248,27 @@ def build(settings: MCPSettings, session_factory):
                 await db.execute(select(func.count()).select_from(Work).where(*conditions))
             ).scalar_one()
             rows = (
-                (
-                    await db.execute(
-                        select(Work)
-                        .where(*conditions)
-                        .order_by(
-                            Work.series_id.is_(None),
-                            Work.series_id,
-                            Work.sort_order,
-                            Work.title,
-                            Work.id,
-                        )
-                        .offset(offset)
-                        .limit(limit)
+                await db.execute(
+                    select(
+                        Work.id,
+                        Work.series_id,
+                        Work.title,
+                        Work.author,
+                        Work.status,
+                        Work.updated_at,
                     )
+                    .where(*conditions)
+                    .order_by(
+                        Work.series_id.is_(None),
+                        Work.series_id,
+                        Work.sort_order,
+                        Work.title,
+                        Work.id,
+                    )
+                    .offset(offset)
+                    .limit(limit)
                 )
-                .scalars()
-                .all()
-            )
+            ).all()
         items = [
             WorkSummary(
                 id=str(w.id),
@@ -193,6 +289,259 @@ def build(settings: MCPSettings, session_factory):
             offset=offset,
             limit=limit,
             next_offset=nxt if nxt < total else None,
+        )
+
+    @read_tool
+    async def list_series(
+        query: Annotated[
+            str | None, Field(max_length=200, description="Case-insensitive title filter")
+        ] = None,
+        limit: Limit = DEFAULT_LIMIT,
+        offset: Offset = 0,
+    ) -> dict[str, Any]:
+        """List the author's series with how many works each holds."""
+        actor = begin("list_series", "library:read")
+        return await run(
+            "list_series",
+            actor,
+            lambda db, _: library.list_series(
+                db, actor.user_id, query=query, limit=limit, offset=offset
+            ),
+        )
+
+    @read_tool
+    async def get_work(
+        work_id: uuid.UUID,
+        series_instructions_offset: Offset = 0,
+        series_instructions_hash: Hash = None,
+        work_instructions_offset: Offset = 0,
+        work_instructions_hash: Hash = None,
+    ) -> dict[str, Any]:
+        """A work's metadata, its front and back matter sections, and the series and work
+        AI instructions (verbatim, chunked if long; continue with the *_offset and *_hash
+        arguments). Instructions need manuscript:read."""
+        actor = begin("get_work", "library:read")
+        include = "manuscript:read" in actor.scopes
+        return await run(
+            "get_work",
+            actor,
+            lambda db, n: library.get_work(
+                db,
+                actor.user_id,
+                work_id,
+                include_instructions=include,
+                instructions_max_chars=n,
+                series_instructions_offset=series_instructions_offset,
+                series_instructions_hash=series_instructions_hash,
+                work_instructions_offset=work_instructions_offset,
+                work_instructions_hash=work_instructions_hash,
+            ),
+            fit=True,
+        )
+
+    @read_tool
+    async def list_chapters(
+        work_id: uuid.UUID, limit: Limit = DEFAULT_LIMIT, offset: Offset = 0
+    ) -> dict[str, Any]:
+        """A work's chapters in reading order: number, title, synopsis (the author's
+        summary, not the text), scene count, and words."""
+        actor = begin("list_chapters", "manuscript:read")
+        return await run(
+            "list_chapters",
+            actor,
+            lambda db, _: library.list_chapters(
+                db, actor.user_id, work_id, limit=limit, offset=offset
+            ),
+        )
+
+    @read_tool
+    async def get_chapter(
+        chapter_id: uuid.UUID, limit: Limit = DEFAULT_LIMIT, offset: Offset = 0
+    ) -> dict[str, Any]:
+        """A chapter, its notes, and a page of its scenes in order (summaries with a
+        content hash each; read the text with get_scene)."""
+        actor = begin("get_chapter", "manuscript:read")
+        return await run(
+            "get_chapter",
+            actor,
+            lambda db, _: library.get_chapter(
+                db, actor.user_id, chapter_id, limit=limit, offset=offset
+            ),
+        )
+
+    @read_tool
+    async def get_scene(
+        scene_id: uuid.UUID, offset: Offset = 0, expected_content_hash: Hash = None
+    ) -> dict[str, Any]:
+        """A scene's exact Markdown. Long scenes come in chunks: pass content.next_offset
+        as offset and content.content_hash as expected_content_hash to continue.
+        Offsets count Unicode code points."""
+        actor = begin("get_scene", "manuscript:read")
+        return await run(
+            "get_scene",
+            actor,
+            lambda db, n: library.get_scene(
+                db,
+                actor.user_id,
+                scene_id,
+                offset=offset,
+                max_chars=n,
+                expected_hash=expected_content_hash,
+            ),
+            fit=True,
+        )
+
+    @read_tool
+    async def get_section(
+        section_id: uuid.UUID, offset: Offset = 0, expected_content_hash: Hash = None
+    ) -> dict[str, Any]:
+        """A front or back matter section's exact Markdown (prologue, epilogue, appendix,
+        and so on), chunked like get_scene."""
+        actor = begin("get_section", "manuscript:read")
+        return await run(
+            "get_section",
+            actor,
+            lambda db, n: library.get_section(
+                db,
+                actor.user_id,
+                section_id,
+                offset=offset,
+                max_chars=n,
+                expected_hash=expected_content_hash,
+            ),
+            fit=True,
+        )
+
+    @read_tool
+    async def search_manuscript(
+        query: Annotated[str, Field(min_length=2, max_length=200)],
+        work_id: uuid.UUID | None = None,
+        series_id: uuid.UUID | None = None,
+        limit: Limit = DEFAULT_LIMIT,
+        offset: Offset = 0,
+    ) -> dict[str, Any]:
+        """Literal, case-insensitive search of scene and section text and titles. Results
+        are in reading order with code-point offsets and a snippet. Draft text, not canon."""
+        actor = begin("search_manuscript", "manuscript:read")
+        return await run(
+            "search_manuscript",
+            actor,
+            lambda db, _: library.search_manuscript(
+                db,
+                actor.user_id,
+                query,
+                work_id=work_id,
+                series_id=series_id,
+                limit=limit,
+                offset=offset,
+            ),
+        )
+
+    @read_tool
+    async def list_codex_entries(
+        work_id: uuid.UUID | None = None,
+        series_id: uuid.UUID | None = None,
+        entry_type: Annotated[str | None, Field(max_length=20)] = None,
+        query: Annotated[str | None, Field(max_length=200)] = None,
+        limit: Limit = DEFAULT_LIMIT,
+        offset: Offset = 0,
+    ) -> dict[str, Any]:
+        """Codex entries: all of the author's, or those associated with a work (including
+        its series) or a series. entry_type is character, location, event, species, item,
+        timeline, or custom; query filters name and description."""
+        actor = begin("list_codex_entries", "codex:read")
+        return await run(
+            "list_codex_entries",
+            actor,
+            lambda db, _: library.list_codex_entries(
+                db,
+                actor.user_id,
+                work_id=work_id,
+                series_id=series_id,
+                entry_type=entry_type,
+                query=query,
+                limit=limit,
+                offset=offset,
+            ),
+        )
+
+    @read_tool
+    async def get_codex_entry(
+        entry_id: uuid.UUID, offset: Offset = 0, expected_content_hash: Hash = None
+    ) -> dict[str, Any]:
+        """A whole Codex entry: description, notes, tags, associations, image metadata,
+        and its content (chunked like get_scene)."""
+        actor = begin("get_codex_entry", "codex:read")
+        return await run(
+            "get_codex_entry",
+            actor,
+            lambda db, n: library.get_codex_entry(
+                db,
+                actor.user_id,
+                entry_id,
+                offset=offset,
+                max_chars=n,
+                expected_hash=expected_content_hash,
+            ),
+            fit=True,
+        )
+
+    @read_tool
+    async def list_comments(
+        scene_id: uuid.UUID,
+        resolved: bool | None = None,
+        limit: Limit = DEFAULT_LIMIT,
+        offset: Offset = 0,
+    ) -> dict[str, Any]:
+        """Editorial comments on a scene, oldest first. resolved filters them."""
+        actor = begin("list_comments", "comments:read")
+        if "manuscript:read" not in actor.scopes:
+            raise ToolError(
+                _error("FORBIDDEN", "This integration lacks the manuscript:read scope.")
+            )
+        return await run(
+            "list_comments",
+            actor,
+            lambda db, _: library.list_comments(
+                db, actor.user_id, scene_id, resolved=resolved, limit=limit, offset=offset
+            ),
+        )
+
+    @read_tool
+    async def get_editorial_context(
+        scene_id: uuid.UUID,
+        include_neighbors: bool = True,
+        neighbor_count: Annotated[int, Field(ge=0, le=3)] = 1,
+        include_outline: bool = True,
+        include_codex: bool = False,
+        include_comments: bool = False,
+        codex_query: Annotated[str | None, Field(max_length=200)] = None,
+        max_context_chars: Annotated[int, Field(ge=1000, le=64000)] = 32000,
+    ) -> dict[str, Any]:
+        """Everything needed to review one scene: its exact text, the series and work
+        instructions, neighboring scene excerpts in reading order, the chapter outline,
+        and optionally associated Codex entries and open comments. Every source carries
+        its ID and hash; anything left out is listed under provenance.omitted."""
+        actor = begin("get_editorial_context", "manuscript:read")
+        return await run(
+            "get_editorial_context",
+            actor,
+            lambda db, n: library.editorial_context(
+                db,
+                actor.user_id,
+                scene_id,
+                target_max_chars=n,
+                include_neighbors=include_neighbors,
+                neighbor_count=neighbor_count,
+                include_outline=include_outline,
+                include_codex=include_codex,
+                include_comments=include_comments,
+                codex_query=codex_query,
+                max_context_chars=max_context_chars,
+                allow_codex="codex:read" in actor.scopes,
+                allow_comments="comments:read" in actor.scopes,
+            ),
+            fit=True,
         )
 
     host_list = list(settings.allowed_hosts)

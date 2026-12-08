@@ -250,11 +250,25 @@ async def test_protected_resource_metadata_names_the_tenant(mcp_client):
     assert "library:read" in meta["scopes_supported"]
 
 
-async def test_tools_list_offers_only_the_read_only_phase_0_tools(mcp_client, library):
+async def test_tools_list_offers_only_read_only_tools(mcp_client, library):
     resp = await rpc(mcp_client, "tools/list", bearer=token(library["subjects"]["alice"]))
     assert resp.status_code == 200, resp.text
     tools = {t["name"]: t for t in resp.json()["result"]["tools"]}
-    assert set(tools) == {"get_profile", "list_works"}
+    assert set(tools) == {
+        "get_profile",
+        "list_works",
+        "list_series",
+        "get_work",
+        "list_chapters",
+        "get_chapter",
+        "get_scene",
+        "get_section",
+        "search_manuscript",
+        "list_codex_entries",
+        "get_codex_entry",
+        "list_comments",
+        "get_editorial_context",
+    }
     for tool in tools.values():
         assert tool["annotations"]["readOnlyHint"] is True
         assert tool["annotations"]["destructiveHint"] is False

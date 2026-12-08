@@ -1,0 +1,639 @@
+{
+  "contract_version": "1",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "A chapter, its notes, and a page of its scenes in order (summaries with a\ncontent hash each; read the text with get_scene).",
+      "inputSchema": {
+        "properties": {
+          "chapter_id": {
+            "format": "uuid",
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chapter_id"
+        ],
+        "title": "get_chapterArguments",
+        "type": "object"
+      },
+      "name": "get_chapter"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "A whole Codex entry: description, notes, tags, associations, image metadata,\nand its content (chunked like get_scene).",
+      "inputSchema": {
+        "properties": {
+          "entry_id": {
+            "format": "uuid",
+            "title": "Entry Id",
+            "type": "string"
+          },
+          "expected_content_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "content_hash from the first chunk",
+            "title": "Expected Content Hash"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entry_id"
+        ],
+        "title": "get_codex_entryArguments",
+        "type": "object"
+      },
+      "name": "get_codex_entry"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Everything needed to review one scene: its exact text, the series and work\ninstructions, neighboring scene excerpts in reading order, the chapter outline,\nand optionally associated Codex entries and open comments. Every source carries\nits ID and hash; anything left out is listed under provenance.omitted.",
+      "inputSchema": {
+        "properties": {
+          "codex_query": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Codex Query"
+          },
+          "include_codex": {
+            "default": false,
+            "title": "Include Codex",
+            "type": "boolean"
+          },
+          "include_comments": {
+            "default": false,
+            "title": "Include Comments",
+            "type": "boolean"
+          },
+          "include_neighbors": {
+            "default": true,
+            "title": "Include Neighbors",
+            "type": "boolean"
+          },
+          "include_outline": {
+            "default": true,
+            "title": "Include Outline",
+            "type": "boolean"
+          },
+          "max_context_chars": {
+            "default": 32000,
+            "maximum": 64000,
+            "minimum": 1000,
+            "title": "Max Context Chars",
+            "type": "integer"
+          },
+          "neighbor_count": {
+            "default": 1,
+            "maximum": 3,
+            "minimum": 0,
+            "title": "Neighbor Count",
+            "type": "integer"
+          },
+          "scene_id": {
+            "format": "uuid",
+            "title": "Scene Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_id"
+        ],
+        "title": "get_editorial_contextArguments",
+        "type": "object"
+      },
+      "name": "get_editorial_context"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "The Typecast account this integration acts for, and what it may do.",
+      "inputSchema": {
+        "properties": {},
+        "title": "get_profileArguments",
+        "type": "object"
+      },
+      "name": "get_profile"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "A scene's exact Markdown. Long scenes come in chunks: pass content.next_offset\nas offset and content.content_hash as expected_content_hash to continue.\nOffsets count Unicode code points.",
+      "inputSchema": {
+        "properties": {
+          "expected_content_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "content_hash from the first chunk",
+            "title": "Expected Content Hash"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "scene_id": {
+            "format": "uuid",
+            "title": "Scene Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_id"
+        ],
+        "title": "get_sceneArguments",
+        "type": "object"
+      },
+      "name": "get_scene"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "A front or back matter section's exact Markdown (prologue, epilogue, appendix,\nand so on), chunked like get_scene.",
+      "inputSchema": {
+        "properties": {
+          "expected_content_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "content_hash from the first chunk",
+            "title": "Expected Content Hash"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "section_id": {
+            "format": "uuid",
+            "title": "Section Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id"
+        ],
+        "title": "get_sectionArguments",
+        "type": "object"
+      },
+      "name": "get_section"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "A work's metadata, its front and back matter sections, and the series and work\nAI instructions (verbatim, chunked if long; continue with the *_offset and *_hash\narguments). Instructions need manuscript:read.",
+      "inputSchema": {
+        "properties": {
+          "series_instructions_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "content_hash from the first chunk",
+            "title": "Series Instructions Hash"
+          },
+          "series_instructions_offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Series Instructions Offset",
+            "type": "integer"
+          },
+          "work_id": {
+            "format": "uuid",
+            "title": "Work Id",
+            "type": "string"
+          },
+          "work_instructions_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "content_hash from the first chunk",
+            "title": "Work Instructions Hash"
+          },
+          "work_instructions_offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Work Instructions Offset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "work_id"
+        ],
+        "title": "get_workArguments",
+        "type": "object"
+      },
+      "name": "get_work"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "A work's chapters in reading order: number, title, synopsis (the author's\nsummary, not the text), scene count, and words.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "work_id": {
+            "format": "uuid",
+            "title": "Work Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_id"
+        ],
+        "title": "list_chaptersArguments",
+        "type": "object"
+      },
+      "name": "list_chapters"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Codex entries: all of the author's, or those associated with a work (including\nits series) or a series. entry_type is character, location, event, species, item,\ntimeline, or custom; query filters name and description.",
+      "inputSchema": {
+        "properties": {
+          "entry_type": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Entry Type"
+          },
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Query"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Series Id"
+          },
+          "work_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Work Id"
+          }
+        },
+        "title": "list_codex_entriesArguments",
+        "type": "object"
+      },
+      "name": "list_codex_entries"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Editorial comments on a scene, oldest first. resolved filters them.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "resolved": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resolved"
+          },
+          "scene_id": {
+            "format": "uuid",
+            "title": "Scene Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_id"
+        ],
+        "title": "list_commentsArguments",
+        "type": "object"
+      },
+      "name": "list_comments"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "List the author's series with how many works each holds.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Case-insensitive title filter",
+            "title": "Query"
+          }
+        },
+        "title": "list_seriesArguments",
+        "type": "object"
+      },
+      "name": "list_series"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "List the author's works, optionally within one series.\n\nOrdered by series, position in the series, then title.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Series Id"
+          }
+        },
+        "title": "list_worksArguments",
+        "type": "object"
+      },
+      "name": "list_works"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Literal, case-insensitive search of scene and section text and titles. Results\nare in reading order with code-point offsets and a snippet. Draft text, not canon.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "query": {
+            "maxLength": 200,
+            "minLength": 2,
+            "title": "Query",
+            "type": "string"
+          },
+          "series_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Series Id"
+          },
+          "work_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Work Id"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "search_manuscriptArguments",
+        "type": "object"
+      },
+      "name": "search_manuscript"
+    }
+  ]
+}
