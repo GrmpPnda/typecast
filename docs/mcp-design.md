@@ -1,6 +1,6 @@
 # Typecast MCP: technical design and implementation contract
 
-**Status:** Proposed for review; no runtime changes in this document.
+**Status:** Phase 0 accepted and live on pre-prod; Phase 1 in implementation. **Read sections 12 and 13 with this one: where they differ from sections 3 to 6, sections 12 and 13 and the decisions below are current.** (Accepted by the maintainer 2026-12-08.)
 **Baseline:** `main` at `79ef7facd502fd4c9173ec0ed87a04f71613aa95` (reviewed 2026-12-03).
 **Audience:** Typecast maintainers and the implementation agent working in VS Code.
 **Scope:** First-party, provider-neutral editorial tools for external MCP clients.
@@ -365,14 +365,17 @@ Editor paths verified in frontend router: /work/{work_id}/chapter/{chapter_id}, 
 | --- | --- | --- |
 | D1 | Native Python MCP mounted in existing application; no new service by default | Proposed; maintainer review |
 | D2 | Initial write surface is comments, not full replacement | Proposed; Phase 2 |
-| D3 | AS/provider selection and exact audience/client registration compatibility | VS Code implementation agent + maintainer; Phase 0 |
-| D4 | Actual ChatGPT account/Project compatibility and safe Site adapter authentication | Maintainer + integration testing; Phase 0 |
-| D5 | SDK release and protocol compatibility matrix, dependency lock | Implementation agent; Phase 0 |
+| D3 | AS/provider selection and exact audience/client registration compatibility | **Accepted 2026-12-08:** Entra ID, v2 app-only client credentials, grant-bound, client assigned to one account (12.3, 13.1) |
+| D4 | Actual ChatGPT account/Project compatibility and safe Site adapter authentication | **Accepted 2026-12-08:** private Site-hosted relay to native `/mcp` (A1), proven from ChatGPT Plus; visitor denial still to record |
+| D5 | SDK release and protocol compatibility matrix, dependency lock | **Accepted 2026-12-08:** `mcp==2.3.0` as the `mcp` extra, protocol 2025-11-25 |
 | D6 | Exact migration strategy for old comments/history and archive exclusions/restore epoch | Implementation agent; before writes |
 | D7 | Approval UX for external direct prose mutations; defer direct writes if not viable | Maintainer; Phase 3 |
 | D8 | Canon distinction beyond existing work/scene status, edition snapshots and Codex revisions | Maintainer; Phase 4 |
-| D9 | Grant breadth for read-only phases (see 12.5 A3) | Maintainer; Phase 0 |
-| D10 | Phase 2 anchor guard: content hash or revision counter (see 12.5 A4) | Maintainer; before Phase 2 |
+| D9 | Grant breadth for read-only phases (see 12.5 A3) | **Accepted 2026-12-08** for explicitly authorized pre-prod demo access only; production breadth to be decided |
+| D10 | Phase 2 anchor guard: content hash or revision counter (see 12.5 A4) | **Accepted 2026-12-08:** content hash checked inside the comment transaction, all-or-none, stale suggestions never applied silently; counter, CAS, and history before Phase 3 |
+
+| A5 | `review_chapter` as a tool | **Deferred 2026-12-08** until it can be atomic |
+| D11-D14 | Phase 1 chunking, neighbors, rate limit, sections | **Accepted 2026-12-08** as amended in 13.7 |
 
 Maintain this log alongside the source; a proposed design does not override later explicit maintainer decisions. If an implementation changes an external tool contract, update this document, schema tests, client compatibility notes and migration plan in the same PR.
 
