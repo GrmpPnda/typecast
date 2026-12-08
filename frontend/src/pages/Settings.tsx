@@ -1836,7 +1836,7 @@ function IntegrationsSection() {
 
   const create = useMutation({
     mutationFn: () =>
-      createIntegrationGrant({ label: label.trim(), subject: subject.trim(), client_id: clientId.trim() || undefined }),
+      createIntegrationGrant({ label: label.trim(), subject: subject.trim(), client_id: clientId.trim() }),
     onSuccess: () => {
       setLabel("");
       setSubject("");
@@ -1855,7 +1855,7 @@ function IntegrationsSection() {
   if (!status?.enabled) return null;
   const guid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
   const canAdd =
-    label.trim().length > 0 && guid.test(subject.trim()) && (!clientId.trim() || guid.test(clientId.trim()));
+    label.trim().length > 0 && guid.test(subject.trim()) && guid.test(clientId.trim());
   const input =
     "w-full min-w-0 px-3 py-2 bg-tc-hover border border-tc-strong rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-tc-accent";
 
@@ -1919,12 +1919,12 @@ function IntegrationsSection() {
             <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="00000000-0000-0000-0000-000000000000" className={input} />
           </div>
           <div>
-            <label className="block text-xs text-tc-muted mb-1">Application (client) ID, optional</label>
+            <label className="block text-xs text-tc-muted mb-1">Application (client) ID</label>
             <input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="00000000-0000-0000-0000-000000000000" className={input} />
           </div>
           <p className="sm:col-span-2 text-xs text-tc-muted">
-            Both IDs are on the client&rsquo;s Enterprise application page in Microsoft Entra ID. Only clients the
-            server allows can be used.
+            Both IDs are on the client&rsquo;s Enterprise application page in Microsoft Entra ID. Only a client
+            the server&rsquo;s operator has assigned to your account can be added.
           </p>
           {error && <p className="sm:col-span-2 text-xs text-tc-error">{error}</p>}
           <div className="sm:col-span-2">

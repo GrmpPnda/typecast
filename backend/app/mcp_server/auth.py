@@ -4,13 +4,18 @@ A token is accepted only if all of these hold, in order:
 
 1. It is an RS256 JWT signed by a key from the configured tenant's JWKS (the
    discovery and key cache in app.services.oidc, reused).
-2. Its issuer is that tenant (v1 or v2 form), its audience is a configured
-   API audience, and it is within exp/nbf (5 minutes' leeway).
-3. It was issued to an allowed client (azp, or appid on v1 tokens).
-4. It carries an app role or delegated scope that maps to Typecast scopes.
-5. An active integration grant exists for its (issuer, oid), the grant is not
-   revoked or expired, the client matches the grant if the grant names one,
-   and the grant's account is active.
+2. It is a v2 token (ver 2.0) whose issuer is exactly the tenant's v2 issuer,
+   whose tid is that tenant, whose audience is the configured API client ID,
+   and which is within exp/nbf (5 minutes' leeway).
+3. It is an app-only token: idtyp is "app" (an optional claim the API app
+   registration must request) and it carries no delegated scp. App-only is
+   never inferred from roles alone; delegated tokens are refused until they
+   have their own validation path.
+4. It was issued to an allowed client (azp).
+5. It carries an app role that maps to Typecast scopes.
+6. An active integration grant exists for its (issuer, oid); the grant is not
+   revoked or expired; it names the same client; its account is active; and
+   that account is the one the operator assigned the client to.
 
 The effective scopes are the token's mapped scopes intersected with the
 grant's. Anything else is None, which the SDK answers with 401. That covers
@@ -115,20 +120,29 @@ class EntraTokenVerifier:
                 algorithms=["RS256"],
                 audience=list(self.settings.audiences),
                 leeway=_CLOCK_SKEW,
-                options={"verify_iss": False, "require": ["iss", "aud", "exp", "iat", "oid"]},
+                options={
+                    "verify_iss": False,
+                    "require": ["iss", "aud", "exp", "nbf", "iat", "oid", "tid", "ver", "azp"],
+                },
             )
         except jwt.PyJWTError as exc:
             logger.warning("MCP token refused: %s", exc)
             return None
         issuer = str(claims.get("iss", ""))
-        if issuer not in self.settings.accepted_issuers:
-            logger.warning("MCP token refused: issuer %s", issuer)
+        if claims.get("ver") != "2.0" or issuer != self.settings.issuer:
+            logger.warning("MCP token refused: version %s, issuer %s", claims.get("ver"), issuer)
             return None
-        tid = str(claims.get("tid", ""))
-        if tid and tid.lower() != self.settings.tenant.lower():
-            logger.warning("MCP token refused: tenant %s", tid)
+        if str(claims.get("tid", "")).lower() != self.settings.tenant.lower():
+            logger.warning("MCP token refused: tenant %s", claims.get("tid"))
             return None
-        client = str(claims.get("azp") or claims.get("appid") or "")
+        if claims.get("idtyp") != "app" or "scp" in claims:
+            # Delegated (user) tokens carry scp and idtyp "user". They are a
+            # different trust decision and get their own path later.
+            logger.warning(
+                "MCP token refused: not an app-only token (idtyp %s)", claims.get("idtyp")
+            )
+            return None
+        client = str(claims.get("azp", "")).lower()
         if client not in self.settings.allowed_clients:
             logger.warning("MCP token refused: client %s is not allowed", client or "(none)")
             return None
@@ -138,8 +152,10 @@ class EntraTokenVerifier:
     @staticmethod
     def _token_scopes(claims: dict) -> set[str]:
         granted: set[str] = set()
-        names = list(claims.get("roles") or []) + str(claims.get("scp") or "").split()
-        for name in names:
+        roles = claims.get("roles") or []
+        if not isinstance(roles, list):
+            return granted
+        for name in roles:
             granted.update(ROLE_SCOPES.get(name, ()))
         return granted
 
@@ -163,13 +179,20 @@ class EntraTokenVerifier:
             if grant.expires_at is not None and _aware(grant.expires_at) <= now:
                 logger.warning("MCP token refused: grant %s expired", grant.id)
                 return None
-            if grant.client_id and grant.client_id != claims["_client"]:
+            if (grant.client_id or "").lower() != claims["_client"]:
                 logger.warning("MCP token refused: grant %s is for another client", grant.id)
                 return None
             user = await db.get(User, grant.user_id)
             if user is None or not user.is_active:
                 logger.warning(
                     "MCP token refused: grant %s belongs to an inactive account", grant.id
+                )
+                return None
+            if user.email.lower() != self.settings.owner_of(claims["_client"]):
+                # The operator reassigned the client (or never assigned it to
+                # this account): a grant made earlier no longer counts.
+                logger.warning(
+                    "MCP token refused: client is not assigned to grant %s's account", grant.id
                 )
                 return None
             grant.last_used_at = now

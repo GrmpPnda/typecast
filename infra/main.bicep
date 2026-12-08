@@ -77,11 +77,11 @@ param privateNetworking bool = false
 @description('Address space of that virtual network.')
 param vnetAddressPrefix string = '10.20.0.0/16'
 
-@description('Entra ID application ID URI or client ID that MCP access tokens must be issued for (the Typecast API app registration). Empty: MCP stays off. See docs/mcp-design.md.')
+@description('Client ID (a GUID) of the Typecast API app registration that MCP access tokens must be issued for. Empty: MCP stays off. See docs/mcp-design.md.')
 param mcpAudience string = ''
 
-@description('Comma-separated application (client) IDs allowed to call /mcp, such as the ChatGPT relay.')
-param mcpAllowedClients string = ''
+@description('Clients allowed to call /mcp, each assigned to the one account it may act for: comma-separated <client id>=<account email>.')
+param mcpClients string = ''
 
 @description('Directory (tenant) ID that issues MCP access tokens. Defaults to the subscription\'s.')
 param mcpTenantId string = subscription().tenantId
@@ -374,7 +374,11 @@ var mcpEnv = mcp
       { name: 'TYPECAST_MCP_RESOURCE_URL', value: 'https://${mcpHost}/mcp' }
       { name: 'TYPECAST_MCP_TENANT', value: mcpTenantId }
       { name: 'TYPECAST_MCP_AUDIENCE', value: mcpAudience }
-      { name: 'TYPECAST_MCP_ALLOWED_CLIENTS', value: mcpAllowedClients }
+      { name: 'TYPECAST_MCP_CLIENTS', value: mcpClients }
+      // Read by builds before 2026-12-08, which took the client IDs alone. Kept
+      // for one rollout so the running build still starts while the new one
+      // is deployed; remove once no install runs the older build.
+      { name: 'TYPECAST_MCP_ALLOWED_CLIENTS', value: join(map(split(mcpClients, ','), entry => trim(split(entry, '=')[0])), ',') }
       { name: 'TYPECAST_MCP_ALLOWED_HOSTS', value: customDomain ? '${customHostname},${defaultHost}' : defaultHost }
     ]
   : []

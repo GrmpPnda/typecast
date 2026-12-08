@@ -32,9 +32,15 @@ from app.services import oidc
 
 TENANT = "11111111-2222-4333-8444-555555555555"
 OTHER_TENANT = "99999999-2222-4333-8444-555555555555"
-AUDIENCE = "api://typecast-test"
-CLIENT = "aaaaaaaa-0000-4000-8000-000000000001"
-OTHER_CLIENT = "aaaaaaaa-0000-4000-8000-000000000002"
+# The API app's client ID: a v2 access token's aud is always this GUID.
+AUDIENCE = "bbbbbbbb-0000-4000-8000-0000000000aa"
+# One client per account, as the operator assigns them (TYPECAST_MCP_CLIENTS).
+CLIENT = "aaaaaaaa-0000-4000-8000-000000000001"  # alice's relay
+BOB_CLIENT = "aaaaaaaa-0000-4000-8000-000000000003"
+ADMIN_CLIENT = "aaaaaaaa-0000-4000-8000-000000000004"
+TESTER_CLIENT = "aaaaaaaa-0000-4000-8000-000000000005"  # conftest's test_user
+OTHER_CLIENT = "aaaaaaaa-0000-4000-8000-000000000002"  # allowed for nobody
+CLIENT_OF = {"alice": CLIENT, "bob": BOB_CLIENT, "admin": ADMIN_CLIENT}
 KID = "test-key"
 HOST = "typecast.test"
 RESOURCE = f"https://{HOST}/mcp"
@@ -51,7 +57,14 @@ def _env() -> dict[str, str]:
         "TYPECAST_MCP_RESOURCE_URL": RESOURCE,
         "TYPECAST_MCP_TENANT": TENANT,
         "TYPECAST_MCP_AUDIENCE": AUDIENCE,
-        "TYPECAST_MCP_ALLOWED_CLIENTS": CLIENT,
+        "TYPECAST_MCP_CLIENTS": ",".join(
+            [
+                f"{CLIENT}=alice@example.com",
+                f"{BOB_CLIENT}=bob@example.com",
+                f"{ADMIN_CLIENT}=root@example.com",
+                f"{TESTER_CLIENT}=tester@typecast.local",
+            ]
+        ),
         "TYPECAST_MCP_ALLOWED_HOSTS": HOST,
     }
 
@@ -65,6 +78,8 @@ def token(subject: str, *, key=_KEY, kid=KID, alg="RS256", **overrides) -> str:
         "oid": subject,
         "sub": subject,
         "azp": CLIENT,
+        "ver": "2.0",
+        "idtyp": "app",
         "roles": ["Typecast.Read"],
         "iat": now,
         "nbf": now,
@@ -171,6 +186,7 @@ async def library(session_factory):
             user_id=u.id,
             issuer=ISSUER,
             subject=subjects[name],
+            client_id=CLIENT_OF[name],
             label=name,
             scopes=list(mcp_config.READ_SCOPES),
         )
@@ -280,7 +296,9 @@ async def test_list_works_returns_only_the_granted_accounts_works_in_order(mcp_c
 async def test_each_grant_sees_its_own_library_and_the_admin_gets_no_exception(
     mcp_client, library, who
 ):
-    result = await call(mcp_client, token(library["subjects"][who]), "list_works")
+    result = await call(
+        mcp_client, token(library["subjects"][who], azp=CLIENT_OF[who]), "list_works"
+    )
     titles = [w["title"] for w in result["structuredContent"]["items"]]
     assert titles == [{"bob": "Bob's", "admin": "Admin's"}[who]]
 
@@ -301,7 +319,7 @@ async def test_series_filter_and_paging(mcp_client, library):
 async def test_another_accounts_series_yields_nothing(mcp_client, library):
     result = await call(
         mcp_client,
-        token(library["subjects"]["bob"]),
+        token(library["subjects"]["bob"], azp=BOB_CLIENT),
         "list_works",
         {"series_id": str(library["series"].id)},
     )
@@ -342,7 +360,16 @@ def _refused_tokens(subject: str) -> dict[str, str]:
         "no role": token(subject, roles=None),
         "an unrelated role": token(subject, roles=["Something.Else"]),
         "a client not allowed": token(subject, azp=OTHER_CLIENT),
+        "another account's client": token(subject, azp=BOB_CLIENT),
         "no subject": token(subject, oid=None),
+        "a v1 token": token(subject, ver="1.0"),
+        "the v1 issuer": token(subject, iss=f"https://sts.windows.net/{TENANT}/"),
+        "the API's URI as audience": token(subject, aud=f"api://{AUDIENCE}"),
+        "no idtyp (app-only only inferred from roles)": token(subject, idtyp=None),
+        "a delegated user token": token(subject, idtyp="user", scp="Typecast.Read", roles=None),
+        "app-only with a delegated scope as well": token(subject, scp="Typecast.Read"),
+        "no tenant claim": token(subject, tid=None),
+        "no azp": token(subject, azp=None),
     }
 
 
@@ -440,7 +467,10 @@ async def test_enabled_mcp_leaves_the_spa_alone(monkeypatch, tmp_path, session_f
         ({"TYPECAST_MCP_TENANT": "common"}, "one directory"),
         ({"TYPECAST_MCP_TENANT": ""}, "one directory"),
         ({"TYPECAST_MCP_AUDIENCE": ""}, "AUDIENCE"),
-        ({"TYPECAST_MCP_ALLOWED_CLIENTS": ""}, "ALLOWED_CLIENTS"),
+        ({"TYPECAST_MCP_CLIENTS": ""}, "TYPECAST_MCP_CLIENTS is not set"),
+        ({"TYPECAST_MCP_CLIENTS": CLIENT}, "<client id>=<account email>"),
+        ({"TYPECAST_MCP_CLIENTS": "relay=alice@example.com"}, "<client id>=<account email>"),
+        ({"TYPECAST_MCP_AUDIENCE": f"api://{AUDIENCE}"}, "client ID"),
         ({"TYPECAST_MCP_ALLOWED_HOSTS": ""}, "ALLOWED_HOSTS"),
         ({"TYPECAST_MCP_RESOURCE_URL": "http://typecast.test/mcp"}, "https"),
         ({"TYPECAST_MCP_RESOURCE_URL": "https://typecast.test/api"}, "end in /mcp"),
@@ -458,9 +488,47 @@ def test_local_mode_never_serves_mcp():
         validate(load_settings(_env()), "local")
 
 
-def test_v1_and_v2_issuers_of_the_one_tenant_are_accepted():
-    s = MCPSettings(enabled=True, tenant=TENANT)
-    assert s.accepted_issuers == {ISSUER, f"https://sts.windows.net/{TENANT}/"}
+def test_only_the_tenants_v2_issuer_is_used():
+    assert MCPSettings(enabled=True, tenant=TENANT).issuer == ISSUER
+
+
+def test_each_client_is_assigned_to_one_account():
+    s = load_settings(_env())
+    assert s.owner_of(CLIENT.upper()) == "alice@example.com"
+    assert s.owner_of(OTHER_CLIENT) is None
+    assert CLIENT in s.allowed_clients and OTHER_CLIENT not in s.allowed_clients
+
+
+async def test_reassigning_a_client_cuts_off_its_earlier_grant(
+    monkeypatch, session_factory, library
+):
+    """The operator moves alice's relay to bob: alice's grant stops working at once."""
+    for name, value in _env().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("TYPECAST_MCP_CLIENTS", f"{CLIENT}=bob@example.com")
+    monkeypatch.setattr(auth_service, "AUTH_MODE", "multi")
+    monkeypatch.setattr(main, "async_session_factory", session_factory)
+    app = main.create_app()
+    async with app.state.mcp_server.session_manager.run():
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url=f"http://{HOST}"
+        ) as client:
+            resp = await rpc(client, "tools/list", bearer=token(library["subjects"]["alice"]))
+    assert resp.status_code == 401
+
+
+async def test_concurrent_calls_from_two_grants_never_see_each_others_library(mcp_client, library):
+    """The acting account is request-local: interleaved calls cannot bleed into each other."""
+    alice = token(library["subjects"]["alice"])
+    bob = token(library["subjects"]["bob"], azp=BOB_CLIENT)
+
+    async def titles(bearer):
+        result = await call(mcp_client, bearer, "list_works")
+        return sorted(w["title"] for w in result["structuredContent"]["items"])
+
+    results = await asyncio.gather(*[titles(alice if i % 2 == 0 else bob) for i in range(40)])
+    for i, got in enumerate(results):
+        assert got == (["First", "Second", "Standalone"] if i % 2 == 0 else ["Bob's"]), i
 
 
 # --- the grants API ---------------------------------------------------------------------
@@ -488,11 +556,13 @@ async def test_author_creates_lists_and_revokes_a_grant(grants_client):
     assert status == {"enabled": True, "resource_url": RESOURCE, "issuer": ISSUER}
     subject = str(uuid.uuid4()).upper()
     created = await grants_client.post(
-        "/api/integrations", json={"label": "ChatGPT relay", "subject": subject}
+        "/api/integrations",
+        json={"label": "ChatGPT relay", "subject": subject, "client_id": TESTER_CLIENT.upper()},
     )
     assert created.status_code == 201, created.text
     grant = created.json()
     assert grant["subject"] == subject.lower() and grant["issuer"] == ISSUER
+    assert grant["client_id"] == TESTER_CLIENT
     assert set(grant["scopes"]) == set(mcp_config.READ_SCOPES)
     assert [g["id"] for g in (await grants_client.get("/api/integrations")).json()] == [grant["id"]]
     revoked = await grants_client.delete(f"/api/integrations/{grant['id']}")
@@ -500,7 +570,7 @@ async def test_author_creates_lists_and_revokes_a_grant(grants_client):
 
 
 async def test_one_client_cannot_be_granted_twice(grants_client):
-    body = {"label": "relay", "subject": str(uuid.uuid4())}
+    body = {"label": "relay", "subject": str(uuid.uuid4()), "client_id": TESTER_CLIENT}
     assert (await grants_client.post("/api/integrations", json=body)).status_code == 201
     assert (await grants_client.post("/api/integrations", json=body)).status_code == 409
 
@@ -508,10 +578,21 @@ async def test_one_client_cannot_be_granted_twice(grants_client):
 @pytest.mark.parametrize(
     "body",
     [
-        {"label": "x", "subject": "not-a-guid"},
-        {"label": "", "subject": str(uuid.uuid4())},
-        {"label": "x", "subject": str(uuid.uuid4()), "scopes": ["manuscript:write"]},
-        {"label": "x", "subject": str(uuid.uuid4()), "user_id": str(uuid.uuid4())},
+        {"label": "x", "subject": "not-a-guid", "client_id": TESTER_CLIENT},
+        {"label": "", "subject": str(uuid.uuid4()), "client_id": TESTER_CLIENT},
+        {"label": "x", "subject": str(uuid.uuid4())},
+        {
+            "label": "x",
+            "subject": str(uuid.uuid4()),
+            "client_id": TESTER_CLIENT,
+            "scopes": ["manuscript:write"],
+        },
+        {
+            "label": "x",
+            "subject": str(uuid.uuid4()),
+            "client_id": TESTER_CLIENT,
+            "user_id": str(uuid.uuid4()),
+        },
     ],
 )
 async def test_grant_requests_are_validated(grants_client, body):
@@ -519,8 +600,36 @@ async def test_grant_requests_are_validated(grants_client, body):
     assert (await grants_client.post("/api/integrations", json=body)).status_code == 422
 
 
+async def test_re_adding_a_revoked_client_reactivates_your_grant(grants_client):
+    body = {"label": "relay", "subject": str(uuid.uuid4()), "client_id": TESTER_CLIENT}
+    first = (await grants_client.post("/api/integrations", json=body)).json()
+    await grants_client.delete(f"/api/integrations/{first['id']}")
+    again = await grants_client.post("/api/integrations", json={**body, "label": "relay again"})
+    assert again.status_code == 201
+    assert again.json()["id"] == first["id"] and again.json()["revoked_at"] is None
+    grants = (await grants_client.get("/api/integrations")).json()
+    assert [(g["label"], g["revoked_at"]) for g in grants] == [("relay again", None)]
+
+
+async def test_a_client_held_by_another_account_cannot_be_taken_over(grants_client, library):
+    """Alice's relay subject never moves to another account."""
+    body = {"label": "x", "subject": library["subjects"]["alice"], "client_id": TESTER_CLIENT}
+    assert (await grants_client.post("/api/integrations", json=body)).status_code == 409
+
+
+@pytest.mark.parametrize("client_id", [CLIENT, OTHER_CLIENT])
+async def test_an_author_cannot_claim_a_client_not_assigned_to_them(grants_client, client_id):
+    """Alice's relay, or a client assigned to nobody: refused, so no one can bind
+    someone else's relay to their own library."""
+    body = {"label": "x", "subject": str(uuid.uuid4()), "client_id": client_id}
+    assert (await grants_client.post("/api/integrations", json=body)).status_code == 403
+
+
 async def test_grants_cannot_be_created_with_mcp_off(client):
-    resp = await client.post("/api/integrations", json={"label": "x", "subject": str(uuid.uuid4())})
+    resp = await client.post(
+        "/api/integrations",
+        json={"label": "x", "subject": str(uuid.uuid4()), "client_id": TESTER_CLIENT},
+    )
     assert resp.status_code == 409
     assert (await client.get("/api/integrations/status")).json()["enabled"] is False
 

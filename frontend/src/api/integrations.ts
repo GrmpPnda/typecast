@@ -26,7 +26,7 @@ export const getIntegrationStatus = () =>
 export const listIntegrationGrants = () =>
   client.get<IntegrationGrant[]>("/integrations").then((r) => r.data);
 
-export const createIntegrationGrant = (body: { label: string; subject: string; client_id?: string }) =>
+export const createIntegrationGrant = (body: { label: string; subject: string; client_id: string }) =>
   client.post<IntegrationGrant>("/integrations", body).then((r) => r.data);
 
 export const revokeIntegrationGrant = (id: string) =>

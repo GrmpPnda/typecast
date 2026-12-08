@@ -4,6 +4,12 @@ Access tokens come from Microsoft Entra ID (docs/mcp-design.md, 12.3). The
 tenant, the audience, and the clients allowed to call are all explicit: when
 MCP is on, a missing one stops startup rather than accepting more than
 intended.
+
+Each allowed client is assigned to one Typecast account by the operator
+(TYPECAST_MCP_CLIENTS="<client id>=<account email>"). An author can grant only
+a client assigned to them, so nobody can claim someone else's relay, and every
+call re-checks the assignment. Only v2 app-only tokens (client credentials) are
+accepted for now; delegated tokens need their own validation path first.
 """
 
 from __future__ import annotations
@@ -18,9 +24,8 @@ logger = logging.getLogger("typecast.mcp")
 
 _GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-# Read-only scopes for phases 0 and 1. A Typecast app role (client credentials)
-# or delegated scope (sign-in on behalf of a user) maps to Typecast scopes here;
-# anything not listed grants nothing.
+# Read-only scopes for phases 0 and 1. A Typecast app role maps to Typecast
+# scopes here; anything not listed grants nothing.
 READ_SCOPES = ("library:read", "manuscript:read", "codex:read", "comments:read")
 ROLE_SCOPES: dict[str, tuple[str, ...]] = {"Typecast.Read": READ_SCOPES}
 
@@ -39,7 +44,8 @@ class MCPSettings:
     resource_url: str = ""
     tenant: str = ""
     audiences: tuple[str, ...] = ()
-    allowed_clients: tuple[str, ...] = ()
+    # client (application) ID, lower case -> email of the one account it may act for
+    client_owners: tuple[tuple[str, str], ...] = ()
     allowed_hosts: tuple[str, ...] = ()
     discovery_url: str = ""
 
@@ -49,10 +55,12 @@ class MCPSettings:
         return f"https://login.microsoftonline.com/{self.tenant}/v2.0"
 
     @property
-    def accepted_issuers(self) -> frozenset[str]:
-        # Entra issues v1 or v2 access tokens depending on the API registration's
-        # requestedAccessTokenVersion. Both are pinned to the one tenant.
-        return frozenset({self.issuer, f"https://sts.windows.net/{self.tenant}/"})
+    def allowed_clients(self) -> frozenset[str]:
+        return frozenset(client for client, _ in self.client_owners)
+
+    def owner_of(self, client_id: str) -> str | None:
+        """Email of the account a client may act for, or None if it is not allowed."""
+        return dict(self.client_owners).get(client_id.lower())
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> MCPSettings:
@@ -66,7 +74,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> MCPSettings:
         resource_url=source.get("TYPECAST_MCP_RESOURCE_URL", "").strip().rstrip("/"),
         tenant=tenant,
         audiences=_split(source.get("TYPECAST_MCP_AUDIENCE", "")),
-        allowed_clients=_split(source.get("TYPECAST_MCP_ALLOWED_CLIENTS", "")),
+        client_owners=tuple(
+            (client.strip().lower(), owner.strip().lower())
+            for client, _, owner in (
+                entry.partition("=") for entry in _split(source.get("TYPECAST_MCP_CLIENTS", ""))
+            )
+        ),
         allowed_hosts=_split(source.get("TYPECAST_MCP_ALLOWED_HOSTS", "")),
         discovery_url=source.get("TYPECAST_MCP_DISCOVERY_URL", "").strip()
         or f"https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration",
@@ -94,8 +107,16 @@ def validate(settings: MCPSettings, auth_mode: str) -> None:
         problems.append("TYPECAST_MCP_TENANT must be one directory (tenant) ID")
     if not settings.audiences:
         problems.append("TYPECAST_MCP_AUDIENCE is not set")
-    if not settings.allowed_clients:
-        problems.append("TYPECAST_MCP_ALLOWED_CLIENTS is not set")
+    elif not all(_GUID.match(a) for a in settings.audiences):
+        # A v2 access token's aud is always the API's client ID, never its URI.
+        problems.append("TYPECAST_MCP_AUDIENCE must be the API app's client ID (a GUID)")
+    if not settings.client_owners:
+        problems.append("TYPECAST_MCP_CLIENTS is not set")
+    for client, owner in settings.client_owners:
+        if not _GUID.match(client) or "@" not in owner:
+            problems.append(
+                f"TYPECAST_MCP_CLIENTS entry {client!r} must be <client id>=<account email>"
+            )
     if not settings.allowed_hosts:
         problems.append("TYPECAST_MCP_ALLOWED_HOSTS is not set")
     if problems:

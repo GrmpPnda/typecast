@@ -42,13 +42,11 @@ class GrantCreate(BaseModel):
 
     label: str = Field(min_length=1, max_length=200)
     subject: str = Field(description="Object ID of the client's service principal in Entra ID")
-    client_id: str | None = Field(None, description="Application (client) ID; optional extra check")
+    client_id: str = Field(description="Application (client) ID; must be assigned to you")
 
     @field_validator("subject", "client_id")
     @classmethod
-    def _guid(cls, value: str | None) -> str | None:
-        if value is None or value == "":
-            return None
+    def _guid(cls, value: str) -> str:
         value = value.strip().lower()
         if not _GUID.match(value):
             raise ValueError("must be a GUID such as 00000000-0000-0000-0000-000000000000")
@@ -107,6 +105,36 @@ async def create_grant(
     s = _settings(request)
     if not s.enabled:
         raise HTTPException(status_code=409, detail="MCP is not enabled on this server.")
+    # The operator assigns each client to one account; an author cannot claim a
+    # client that is not theirs (another author's relay, or one never allowed).
+    if s.owner_of(body.client_id) != user.email.lower():
+        logger.warning(
+            "User %s tried to grant client %s, not assigned to them", user.id, body.client_id
+        )
+        raise HTTPException(
+            status_code=403, detail="That client is not assigned to your account on this server."
+        )
+    existing = (
+        await db.execute(
+            select(IntegrationGrant).where(
+                IntegrationGrant.issuer == s.issuer, IntegrationGrant.subject == body.subject
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        if existing.user_id != user.id or existing.revoked_at is None:
+            # The same client may act for one account only. Which account holds
+            # it is not revealed.
+            raise HTTPException(status_code=409, detail="That client already has a grant.")
+        # Re-adding a client you revoked turns your own grant back on.
+        existing.revoked_at = None
+        existing.client_id = body.client_id
+        existing.label = body.label.strip()
+        existing.scopes = list(READ_SCOPES)
+        await db.commit()
+        await db.refresh(existing)
+        logger.info("Integration grant %s reactivated by user %s", existing.id, user.id)
+        return existing
     grant = IntegrationGrant(
         user_id=user.id,
         issuer=s.issuer,

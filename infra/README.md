@@ -307,13 +307,16 @@ are set, in the target's GitHub variables:
 
 | Variable | Value |
 |---|---|
-| `MCP_AUDIENCE` | The Typecast API app registration's application ID URI or client ID |
-| `MCP_ALLOWED_CLIENTS` | Comma-separated client IDs allowed to call, such as a ChatGPT relay |
+| `MCP_AUDIENCE` | The Typecast API app registration's client ID (a GUID; v2 tokens carry it as `aud`) |
+| `MCP_CLIENTS` | Allowed clients, each assigned to one account: `<client id>=<account email>`, comma-separated |
 | `MCP_TENANT_ID` | Optional; the directory that issues tokens (default: the subscription's) |
 
-Access tokens are Entra ID tokens for that audience carrying the `Typecast.Read`
-app role. A token alone is not enough: the author must also add the client under
-Settings -> AI integrations, which binds it to their account. Revoking it there
+Access tokens are v2 app-only Entra ID tokens for that audience carrying the
+`Typecast.Read` app role and `idtyp: app`. The API app registration must request
+`requestedAccessTokenVersion: 2` and the optional access-token claim `idtyp`;
+without it every token is refused. A token alone is not enough: the author must
+also add the client under Settings -> AI integrations, and can add only a client
+assigned to their own account in `MCP_CLIENTS`. Revoking it there
 takes effect on the next call. Grants never travel in backups, and a restore
 leaves none. Enable it on pre-prod first.
 
