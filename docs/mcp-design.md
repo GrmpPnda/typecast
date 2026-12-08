@@ -531,7 +531,7 @@ Phase 0 delivers a feature-flagged, authenticated `/mcp` with two synthetic-safe
 | Prevent self-service claiming of service principal IDs | **Done** | The operator assigns each client to one account (`TYPECAST_MCP_CLIENTS="<client id>=<email>"`). An author can grant only a client assigned to them (403). Every call re-checks the assignment and that the grant names the token's client, so reassigning a client cuts off its earlier grant |
 | Separate pre-prod and production registrations | **Done for pre-prod** | "Typecast API (pre-prod)" and "Typecast ChatGPT relay (pre-prod)". Production gets its own pair only when production access is approved |
 | Wrong token type or audience on deployed pre-prod | **Done** | Live on pre-prod: anonymous 401 with the RFC 9728 challenge; a real relay token before any grant 401; the relay's genuine Entra token for Microsoft Graph (wrong audience) 401; a malformed bearer 401; a forged `Host` 404 at Azure ingress |
-| Revocation on deployed pre-prod | **Pending, maintainer step** | Revoke the relay in pre-prod Settings, confirm the relay's next call fails, then re-add it. Re-adding now reactivates your own revoked grant, which this test needs (`1f907b7`) |
+| Revocation on deployed pre-prod | **Passed** 2026-12-08 | The maintainer revoked the grant. At 04:43 UTC the relay's `get_profile` and `list_works` both failed with 401 while health stayed 200. After reinstatement, both succeeded at 04:46 UTC, with no credential or deployment change (PR comment 7506282063) |
 | Cross-user concurrency, including verifier context reset | **Done** | 40 interleaved `list_works` calls from two grants each return only their own library |
 | Exact `/mcp` routing | **Done** | Tests: exact route, `.well-known` metadata, disabled MCP is a plain 404 (never the frontend), the frontend still serves its own routes |
 | Unauthorized visitors cannot use the Site or the relay credential | **Relay side, maintainer and ChatGPT** | Typecast cannot test the Site's visitor controls. Record the Site's sharing setting ("Just me") and an attempt from another ChatGPT account |
@@ -625,3 +625,60 @@ The existing `assemble_work_context`, `assemble_scene_context`, and `resolve_men
 | D12 | Neighbor default | One scene each side, crossing chapters |
 | D13 | Rate limit | 60 a minute and 1,000 a day per grant |
 | D14 | Front and back matter sections | Listed in `get_work`; their text readable through a `get_section` added only if needed |
+
+### 13.7 Review outcome (PR comment 7506084866) and amendments to the Phase 1 plan
+
+**Phase 0.** ChatGPT recommends accepting D3, D4, D5 and A1, A2 as implemented. It also recommends:
+
+- A3 only for explicitly authorized demo access;
+- A4 with transactional hash and acceptance guards;
+- A5 deferred.
+
+Approval stays with the maintainer. Only the Site visitor-denial check is still outstanding. Before production:
+
+- assign clients by immutable account ID rather than email;
+- review grant transfer, reprovisioning, expiry, and reactivation.
+
+Duplicate client assignments are now refused at startup (`38a1cb0`).
+
+**Amendments accepted into the Phase 1 plan** (they replace the matching parts of 13.2 to 13.6):
+
+1. **Chunking (D11).**
+   - Offsets and `total_chars` count Unicode code points; a chunk never splits one.
+   - Line endings and normalization are untouched.
+   - The cap applies to the serialized tool response, envelope and escaping included: 128 KiB. Chunk length adapts to fit, with a target of 64 KiB of text.
+   - A continuation (`offset > 0`) must send `expected_content_hash`. If the source has changed, it gets a typed `CONTENT_CHANGED` error carrying the current hash.
+   - The same chunking applies to long Codex entries, section text, and AI instructions. Every nested list (chapter scene summaries, associations, comments) is paged.
+   - Omitted fields and continuation handles are reported explicitly.
+2. **Neighbors (D12).**
+   - One scene before and one after, configurable 0 to 3, crossing chapters within the same work only.
+   - Order is `(sort_order, id)`.
+   - Each neighbor carries source IDs, a hash, and excerpt bounds.
+   - Provenance includes work status and timestamps, and marks summaries (chapter synopses) apart from observed text.
+   - The package makes no claim of a consistent snapshot across queries.
+3. **Rate limit (D13).**
+   - 60 calls a minute and 1,000 a day per grant, configurable.
+   - Atomic increments, bounded state, and `retry_after_seconds` in the error.
+   - In memory, so best effort: it resets on restart, as the single-replica design already accepts.
+   - Separate from the transport and authentication layer. Search queries are never logged.
+   - Production needs ingress or distributed enforcement, reviewed then.
+4. **Sections (D14): `get_section` joins Phase 1.**
+   - `get_section(section_id, offset?, expected_content_hash?)`, under the same scope, ownership, chunking, and hash rules.
+   - Editor link `/work/{work_id}/section/{section_id}` (route verified in `frontend/src/router.tsx`).
+   - `get_work` lists sections. Search covers section text. Neighbors stay scene-only, which the provenance states.
+   - Section types include PROLOGUE, EPILOGUE, and APPENDIX, which are narrative.
+5. **Search semantics.**
+   - SQLite's `LIKE` folds case for ASCII only, and PostgreSQL's `ILIKE` folds by locale. So matching is done in Python with `str.casefold()`, over owner-filtered candidates fetched in a fixed order, which makes both engines identical by construction.
+   - Optional `work_id` and `series_id` are each authorized, and must agree when combined.
+   - Tests cover non-ASCII (for example "STRASSE" and "straße"), `%`, `_`, backslash, quotes, several matches in one scene, and offsets in code points.
+   - The scan is bounded: a total character budget per query, reported when hit.
+6. **Codex ranking.** Associated entries only (the work's and its series'), deduplicated, ordered by match strength, then name, then id.
+7. **Context.**
+   - The exact target and both instruction blocks come first. Instructions are chunked like text, never clipped.
+   - Codex content is included only on request.
+   - Every derived query, counts and series metadata included, is owner-scoped.
+   - Queries use column projections, not ORM relationships, so no whole work or scene list is loaded through `selectin`.
+   - No model invocation.
+8. **Contract artifact.** The `tools/list` snapshot (work package 1.7) is committed as `docs/mcp-tools-v1.json`. The relay's allowlist is extended against that file after the pre-prod deploy, not against guessed inputs.
+
+**Tools in Phase 1:** `list_series`, `get_work`, `list_chapters`, `get_chapter`, `get_scene`, `get_section`, `search_manuscript`, `list_codex_entries`, `get_codex_entry`, `list_comments`, `get_editorial_context`, plus the Phase 0 tools.
