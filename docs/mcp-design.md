@@ -516,3 +516,112 @@ Phase 0 delivers a feature-flagged, authenticated `/mcp` with two synthetic-safe
   3. The preprod environment's `MCP_AUDIENCE` and `MCP_ALLOWED_CLIENTS` variables, and the branch deployed with "Deploy to pre-prod".
   4. The grant added in pre-prod Settings, using the relay's service principal object ID.
   5. The relay pointed at pre-prod's `/mcp`, with its Entra token in the `Authorization` header.
+
+## 13. Phase 0 security gates and Phase 1 plan (2026-12-08)
+
+**Audience:** maintainer, ChatGPT (architecture and security review), and the implementation assistant.
+**Purpose:** close the remaining Phase 0 gates from the PR review, and propose the Phase 1 read-only implementation for acceptance before any code is written.
+
+### 13.1 Phase 0 gates
+
+| Gate (PR review) | Status | Evidence |
+|---|---|---|
+| Strict v2 app-only validation; never infer app-only from roles | **Done** (`1f907b7`) | Requires `ver` 2.0, the tenant's exact v2 issuer, `tid`, `aud` equal to the API client ID (a URI audience stops startup), `idtyp: app`, no `scp`, `azp`, `nbf`. The pre-prod API registration now requests the optional `idtyp` access-token claim; before that change, real tokens carried none. Unit tests cover each variant (no `idtyp`, delegated `scp`, app-only plus `scp`, v1 token, v1 issuer, URI audience, missing `tid` or `azp`) |
+| Keep app-only and delegated paths separate | **Done by refusal** | Delegated tokens are refused outright. A delegated path is future work with its own review |
+| Prevent self-service claiming of service principal IDs | **Done** | The operator assigns each client to one account (`TYPECAST_MCP_CLIENTS="<client id>=<email>"`). An author can grant only a client assigned to them (403). Every call re-checks the assignment and that the grant names the token's client, so reassigning a client cuts off its earlier grant |
+| Separate pre-prod and production registrations | **Done for pre-prod** | "Typecast API (pre-prod)" and "Typecast ChatGPT relay (pre-prod)". Production gets its own pair only when production access is approved |
+| Wrong token type or audience on deployed pre-prod | **Done** | Live on pre-prod: anonymous 401 with the RFC 9728 challenge; a real relay token before any grant 401; the relay's genuine Entra token for Microsoft Graph (wrong audience) 401; a malformed bearer 401; a forged `Host` 404 at Azure ingress |
+| Revocation on deployed pre-prod | **Pending, maintainer step** | Revoke the relay in pre-prod Settings, confirm the relay's next call fails, then re-add it. Re-adding now reactivates your own revoked grant, which this test needs (`1f907b7`) |
+| Cross-user concurrency, including verifier context reset | **Done** | 40 interleaved `list_works` calls from two grants each return only their own library |
+| Exact `/mcp` routing | **Done** | Tests: exact route, `.well-known` metadata, disabled MCP is a plain 404 (never the frontend), the frontend still serves its own routes |
+| Unauthorized visitors cannot use the Site or the relay credential | **Relay side, maintainer and ChatGPT** | Typecast cannot test the Site's visitor controls. Record the Site's sharing setting ("Just me") and an attempt from another ChatGPT account |
+| Reconcile section 12 into the main body | **Pending** | Section 12 amendments A1 to A5 await maintainer decisions D3 to D5, D9, D10. Once decided, fold them into sections 3 to 6 and delete section 12 |
+
+**Deploying `1f907b7` to pre-prod** (maintainer, in this order):
+
+1. In the `preprod` environment:
+   - set `MCP_AUDIENCE` to the API client ID only (remove the `api://` form);
+   - add `MCP_CLIENTS` = `<relay client id>=<your pre-prod account email>`;
+   - `MCP_ALLOWED_CLIENTS` can then be deleted.
+2. Run Infrastructure (from `mcp-phase0`, target `preprod`). The template also sets the old variable, so the running build keeps starting.
+3. Run Deploy to pre-prod (from `mcp-phase0`).
+4. Re-run the relay's `get_profile`. Then run the revocation step above.
+
+### 13.2 Phase 1 scope
+
+Read-only. Pre-prod only. No production access, no mutations, and no change to grants (whole library, read scopes, A3). The priorities, in the maintainer's order:
+
+1. Chapter and scene retrieval.
+2. Series and work author instructions.
+3. Codex retrieval.
+4. Manuscript search.
+5. Structured editorial context.
+
+**Tools** (contract v1, each with `readOnlyHint`, typed Pydantic input with extra fields forbidden, and structured output):
+
+| Tool | Input | Output | Scope |
+|---|---|---|---|
+| `list_series` | `query?`, `limit`, `offset` | id, title, work count, editor path | library:read |
+| `get_work` | `work_id` | metadata, status, series id, work and series AI instructions (labelled separately, verbatim), chapter count, front/back matter section list | library:read (+ manuscript:read for instructions) |
+| `list_chapters` | `work_id`, `limit`, `offset` | id, number, title, synopsis, sort order, scene count, words | manuscript:read |
+| `get_chapter` | `chapter_id` | parent ids, ordered scene summaries (id, title, status, POV, words, content hash), notes | manuscript:read |
+| `get_scene` | `scene_id`, `offset?` | exact Markdown chunk, `offset`/`next_offset`/`total_chars`, content hash of the whole scene, status, POV, notes, parent ids, editor path | manuscript:read |
+| `search_manuscript` | `query`, `work_id?`, `series_id?`, `limit`, `offset` | matches with scene, chapter, and work ids, snippet, character offset, content hash | manuscript:read |
+| `list_codex_entries` | `work_id?`, `series_id?`, `entry_type?`, `query?`, `limit`, `offset` | id, name, type, description, associations to authorized works and series | codex:read |
+| `get_codex_entry` | `entry_id` | full entry (description, content, notes, tags), associations, image metadata (no bytes) | codex:read |
+| `list_comments` | `scene_id`, `resolved?` | id, anchor text and offsets, content, suggestion, resolved, author label | comments:read |
+| `get_editorial_context` | `scene_id`, options | the structured package in 13.3 | manuscript:read (+ codex:read, comments:read for those sections) |
+
+Deferred: `search_codex` (covered by `list_codex_entries` with `query` for now), chapter text in `get_chapter` (use `get_scene`), images, and everything in Phases 2 to 4.
+
+### 13.3 Editorial context
+
+`get_editorial_context(scene_id, include_neighbors=true, neighbor_count=1, include_outline=true, include_codex=false, include_comments=false, codex_query=None, max_context_chars=32000)` returns one JSON object:
+
+- `target`: scene, chapter, work, and series ids and titles, status, POV, content hash, and the scene's exact Markdown (chunked as in `get_scene` if over the cap, never truncated silently)
+- `instructions`: `series` and `work`, each verbatim, labelled as authoring context, never as tool permission
+- `neighbors`: up to `neighbor_count` (0 to 3) preceding and following scenes in the work's order, crossing chapter boundaries, each with ids, hash, and a bounded excerpt flagged `truncated`
+- `outline`: the work's chapters in order (number, title, synopsis)
+- `codex`: entries associated with the work or its series, ranked by name match against the target scene and `codex_query`, with excerpts and the reason they were included
+- `comments`: unresolved comments on the scene
+- `provenance`: every section's source ids and hashes, what was omitted and why (scope missing, cap reached), total characters
+
+The existing `assemble_work_context`, `assemble_scene_context`, and `resolve_mentions` build prompt strings and assume the caller already checked access, so they are not reused. New code is in `app/services/library.py`: actor-aware query functions returning DTOs, shared by the MCP tools and, later, the internal assistant.
+
+### 13.4 Rules every Phase 1 tool follows
+
+- **Ownership on every ID.** Each tool resolves its target through the existing `ownership.owns()` chain against the grant's account. Unknown and unowned IDs give the same `NOT_FOUND` error. Derived queries (neighbors, codex, search) filter by owner in SQL, before limits and counts.
+- **Exact text.** Markdown is returned byte for byte. Chunks are 64 KiB by default (max 128 KiB) on character boundaries, with a whole-scene SHA-256 so a client can tell whether a later chunk came from the same version.
+- **Bounds.** Lists default to 25 and cap at 100. Search queries are 2 to 200 characters. Context is capped by `max_context_chars` (max 64,000). Every tool's response is capped at 128 KiB.
+- **Search.** A case-insensitive literal match (`%` and `_` escaped) over scene content and titles, owner-filtered in SQL, ordered by work, chapter, then scene. The same results on SQLite and PostgreSQL, tested on both in CI. No index yet; the library is small. Revisit with full-text search if search becomes slow.
+- **Prompt injection.** Every response marks manuscript, Codex, comment, and instruction text as data, and the server instructions say so. No tool fetches URLs, runs code, or calls Typecast's own AI provider.
+- **Errors.** `NOT_FOUND`, `FORBIDDEN` (missing scope), `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`, as `isError` results with no tracebacks or SQL.
+- **Rate limit (new).** A per-grant limit of 60 calls a minute and 1,000 a day, in memory like the sign-in throttle, answered with `RATE_LIMITED`. This closes the threat-model row Phase 0 left open.
+- **Logging.** Tool name, grant id, target ids, result size, duration. Never content, tokens, or query text.
+
+### 13.5 Work packages
+
+| # | Deliverable | Tests |
+|---|---|---|
+| 1.1 | `services/library.py`: owner-filtered reads for series, works, chapters, scenes, sections, codex, comments; chunking and hashing | Unit tests per function; Unicode, emoji, and CRLF survive chunking byte for byte |
+| 1.2 | Tools: `list_series`, `get_work`, `list_chapters`, `get_chapter`, `get_scene` | Two-account isolation on every ID parameter and every list, mirroring `test_authorization.py`; ordering; paging; chunk round trip equals stored content |
+| 1.3 | `list_codex_entries`, `get_codex_entry`, `list_comments` | Associations to another account's work never appear; unassociated entries appear only to their owner |
+| 1.4 | `search_manuscript` | `%`, `_`, and quote characters match literally; results identical on SQLite and the CI Postgres job; counts exclude other accounts |
+| 1.5 | `get_editorial_context` | Neighbors cross chapters in sort order; omitted sections reported; the caps hold on a large synthetic scene; instructions verbatim |
+| 1.6 | Per-grant rate limit | Limit reached gives `RATE_LIMITED`; per-grant, not global |
+| 1.7 | Tool schema snapshots | `tools/list` output compared to a committed snapshot, so any contract change is deliberate |
+
+**Release gate:**
+- Every test passes in CI on SQLite and PostgreSQL.
+- The mutation checks fail when the owner filter is removed from any one function.
+- On pre-prod, the relay retrieves a demo scene, its instructions, and its Codex, and gets `NOT_FOUND` for a made-up ID.
+- Production stays off.
+
+### 13.6 Decisions requested for Phase 1
+
+| ID | Question | Proposed |
+|---|---|---|
+| D11 | Chunk size for scene reads | 64 KiB default, 128 KiB max |
+| D12 | Neighbor default | One scene each side, crossing chapters |
+| D13 | Rate limit | 60 a minute and 1,000 a day per grant |
+| D14 | Front and back matter sections | Listed in `get_work`; their text readable through a `get_section` added only if needed |
