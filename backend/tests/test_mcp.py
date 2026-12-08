@@ -470,6 +470,12 @@ async def test_enabled_mcp_leaves_the_spa_alone(monkeypatch, tmp_path, session_f
         ({"TYPECAST_MCP_CLIENTS": ""}, "TYPECAST_MCP_CLIENTS is not set"),
         ({"TYPECAST_MCP_CLIENTS": CLIENT}, "<client id>=<account email>"),
         ({"TYPECAST_MCP_CLIENTS": "relay=alice@example.com"}, "<client id>=<account email>"),
+        (
+            {
+                "TYPECAST_MCP_CLIENTS": f"{CLIENT}=alice@example.com,{CLIENT.upper()}=bob@example.com"
+            },
+            "more than once",
+        ),
         ({"TYPECAST_MCP_AUDIENCE": f"api://{AUDIENCE}"}, "client ID"),
         ({"TYPECAST_MCP_ALLOWED_HOSTS": ""}, "ALLOWED_HOSTS"),
         ({"TYPECAST_MCP_RESOURCE_URL": "http://typecast.test/mcp"}, "https"),

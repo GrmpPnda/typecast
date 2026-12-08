@@ -112,6 +112,11 @@ def validate(settings: MCPSettings, auth_mode: str) -> None:
         problems.append("TYPECAST_MCP_AUDIENCE must be the API app's client ID (a GUID)")
     if not settings.client_owners:
         problems.append("TYPECAST_MCP_CLIENTS is not set")
+    clients = [client for client, _ in settings.client_owners]
+    duplicates = sorted({c for c in clients if clients.count(c) > 1})
+    if duplicates:
+        # dict() would silently keep the last entry; one client, one account.
+        problems.append(f"TYPECAST_MCP_CLIENTS assigns {', '.join(duplicates)} more than once")
     for client, owner in settings.client_owners:
         if not _GUID.match(client) or "@" not in owner:
             problems.append(
