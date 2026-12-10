@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1035,6 +1036,28 @@ async def codex_for_context(db: AsyncSession, user_id: uuid.UUID, work_id: uuid.
     ).all()
 
 
+def name_mentions(text: str, name: str) -> tuple[int, str]:
+    """How often ``text`` mentions a Codex entry, and by what.
+
+    The full name first, case-insensitively. Failing that, any capitalised part
+    of the name of three or more letters, as a whole word with its capital, so
+    "Tobias Marsh" is found as "Tobias" while "marsh" the noun is not.
+    """
+    if not name.strip():
+        return 0, ""
+    full = len(re.findall(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", text.casefold()))
+    if full:
+        return full, name
+    best, best_part = 0, ""
+    for part in re.findall(r"\w+", name):
+        if len(part) < 3 or not part[0].isupper():
+            continue
+        count = len(re.findall(r"(?<!\w)" + re.escape(part) + r"(?!\w)", text))
+        if count > best:
+            best, best_part = count, part
+    return best, best_part
+
+
 def iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
@@ -1217,11 +1240,10 @@ async def editorial_context(
             omitted.append({"section": "codex", "reason": "integration lacks codex:read"})
         else:
             entries = await codex_for_context(db, user_id, work.id)
-            target_folded = (scene.content or "").casefold()
             q = (codex_query or "").casefold()
             ranked = []
             for e in entries:
-                hits = target_folded.count(e.name.casefold()) if e.name else 0
+                hits, matched = name_mentions(scene.content or "", e.name or "")
                 query_hit = bool(q) and (
                     q in e.name.casefold() or q in (e.description or "").casefold()
                 )
@@ -1233,19 +1255,21 @@ async def editorial_context(
                             str(e.id),
                             e,
                             hits,
+                            matched,
                             query_hit,
                         )
                     )
             ranked.sort(key=lambda t: t[:3])
             items = []
-            for *_, e, hits, query_hit in ranked[:10]:
+            for *_, e, hits, matched, query_hit in ranked[:10]:
                 body = e.content or ""
                 excerpt = body[:800]
                 if not spend("codex", len(excerpt) + len(e.description or "")):
                     break
                 reasons = []
                 if hits:
-                    reasons.append(f"named {hits} time(s) in the scene")
+                    how = "" if matched == e.name else f" as {matched!r}"
+                    reasons.append(f"named {hits} time(s) in the scene{how}")
                 if query_hit:
                     reasons.append("matches codex_query")
                 items.append(

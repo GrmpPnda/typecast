@@ -631,3 +631,36 @@ async def test_another_accounts_entry_on_your_work_never_appears(
         include_codex=True,
     )
     assert "Bob's own Ada" not in json.dumps(context)
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "expected"),
+    [
+        ("Ada Wren watched. ada wren left.", "Ada Wren", (2, "Ada Wren")),
+        ("Tobias rowed. Tobias rested.", "Tobias Marsh", (2, "Tobias")),
+        ("Across the marsh they went.", "Tobias Marsh", (0, "")),  # lower-case noun
+        ("Marshall arrived.", "Tobias Marsh", (0, "")),  # whole words only
+        ("The Spit Light was dark.", "The Spit Light", (1, "The Spit Light")),
+        ("Al left.", "Al Wren", (0, "")),  # parts under three letters ignored
+        ("", "Ada", (0, "")),
+    ],
+)
+def test_codex_names_are_found_in_full_or_by_part(text, name, expected):
+    from app.services.library import name_mentions
+
+    assert name_mentions(text, name) == expected
+
+
+async def test_context_finds_entries_named_by_first_name(mcp_client, books, session_factory):
+    async with session_factory() as db:
+        (await db.get(CodexEntry, books["tobias"].id)).name = "Tobias Marsh"
+        await db.commit()
+    got = await tool(
+        mcp_client,
+        books["alice"],
+        "get_editorial_context",
+        scene_id=str(books["s2"].id),
+        include_codex=True,
+    )
+    tobias = next(e for e in got["codex"]["items"] if e["name"] == "Tobias Marsh")
+    assert tobias["reason"] == "named 1 time(s) in the scene as 'Tobias'"
