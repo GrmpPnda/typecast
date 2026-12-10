@@ -6,10 +6,15 @@ MCP is on, a missing one stops startup rather than accepting more than
 intended.
 
 Each allowed client is assigned to one Typecast account by the operator
-(TYPECAST_MCP_CLIENTS="<client id>=<account email>"). An author can grant only
-a client assigned to them, so nobody can claim someone else's relay, and every
-call re-checks the assignment. Only v2 app-only tokens (client credentials) are
-accepted for now; delegated tokens need their own validation path first.
+(TYPECAST_MCP_CLIENTS="<client id>=<account id>", the account's immutable UUID
+as get_profile reports it). An author can grant only a client assigned to them,
+so nobody can claim someone else's relay, and every call re-checks the
+assignment. An email in place of the account ID is still accepted, with a
+warning, for one rollout: an email can change hands, so an account renamed or
+deleted and recreated under the same address would inherit the client.
+
+Only v2 app-only tokens (client credentials) are accepted for now; delegated
+tokens need their own validation path first.
 """
 
 from __future__ import annotations
@@ -34,6 +39,14 @@ class MCPConfigError(RuntimeError):
     """MCP is switched on but cannot run safely as configured."""
 
 
+def _int(source: Mapping[str, str], key: str, default: int) -> int:
+    raw = source.get(key, "").strip()
+    try:
+        return int(raw) if raw else default
+    except ValueError:
+        return -1  # reported by validate()
+
+
 def _split(value: str) -> tuple[str, ...]:
     return tuple(v.strip() for v in value.split(",") if v.strip())
 
@@ -48,6 +61,9 @@ class MCPSettings:
     client_owners: tuple[tuple[str, str], ...] = ()
     allowed_hosts: tuple[str, ...] = ()
     discovery_url: str = ""
+    # Per grant, in memory, so best effort: they reset on restart (one replica).
+    calls_per_minute: int = 60
+    calls_per_day: int = 1000
 
     @property
     def issuer(self) -> str:
@@ -59,8 +75,17 @@ class MCPSettings:
         return frozenset(client for client, _ in self.client_owners)
 
     def owner_of(self, client_id: str) -> str | None:
-        """Email of the account a client may act for, or None if it is not allowed."""
+        """The account (ID, or legacy email) a client may act for; None if not allowed."""
         return dict(self.client_owners).get(client_id.lower())
+
+    def assigned_to(self, client_id: str, user_id, email: str) -> bool:
+        """True if the operator assigned ``client_id`` to this account."""
+        owner = self.owner_of(client_id)
+        if owner is None:
+            return False
+        if _GUID.match(owner):
+            return owner == str(user_id).lower()
+        return owner == (email or "").lower()  # legacy email binding
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> MCPSettings:
@@ -81,6 +106,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> MCPSettings:
             )
         ),
         allowed_hosts=_split(source.get("TYPECAST_MCP_ALLOWED_HOSTS", "")),
+        calls_per_minute=_int(source, "TYPECAST_MCP_CALLS_PER_MINUTE", 60),
+        calls_per_day=_int(source, "TYPECAST_MCP_CALLS_PER_DAY", 1000),
         discovery_url=source.get("TYPECAST_MCP_DISCOVERY_URL", "").strip()
         or f"https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration",
     )
@@ -118,10 +145,20 @@ def validate(settings: MCPSettings, auth_mode: str) -> None:
         # dict() would silently keep the last entry; one client, one account.
         problems.append(f"TYPECAST_MCP_CLIENTS assigns {', '.join(duplicates)} more than once")
     for client, owner in settings.client_owners:
-        if not _GUID.match(client) or "@" not in owner:
+        if not _GUID.match(client) or not (_GUID.match(owner) or "@" in owner):
             problems.append(
-                f"TYPECAST_MCP_CLIENTS entry {client!r} must be <client id>=<account email>"
+                f"TYPECAST_MCP_CLIENTS entry {client!r} must be <client id>=<account id>"
             )
+        elif not _GUID.match(owner):
+            logger.warning(
+                "TYPECAST_MCP_CLIENTS assigns client %s by email; use the account ID "
+                "(get_profile's account_id), which cannot change hands",
+                client,
+            )
+    if not 1 <= settings.calls_per_minute <= settings.calls_per_day:
+        problems.append(
+            "TYPECAST_MCP_CALLS_PER_MINUTE and _PER_DAY must be whole numbers, 1 <= minute <= day"
+        )
     if not settings.allowed_hosts:
         problems.append("TYPECAST_MCP_ALLOWED_HOSTS is not set")
     if problems:

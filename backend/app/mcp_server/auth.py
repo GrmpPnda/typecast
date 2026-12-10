@@ -188,7 +188,7 @@ class EntraTokenVerifier:
                     "MCP token refused: grant %s belongs to an inactive account", grant.id
                 )
                 return None
-            if user.email.lower() != self.settings.owner_of(claims["_client"]):
+            if not self.settings.assigned_to(claims["_client"], user.id, user.email):
                 # The operator reassigned the client (or never assigned it to
                 # this account): a grant made earlier no longer counts.
                 logger.warning(

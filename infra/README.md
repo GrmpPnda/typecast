@@ -305,18 +305,27 @@ az postgres flexible-server start -g typecast-preprod-rg -n <server>
 Context Protocol (design: `docs/mcp-design.md`). It is off unless all of these
 are set, in the target's GitHub variables:
 
-| Variable | Value |
-|---|---|
-| `MCP_AUDIENCE` | The Typecast API app registration's client ID (a GUID; v2 tokens carry it as `aud`) |
-| `MCP_CLIENTS` | Allowed clients, each assigned to one account: `<client id>=<account email>`, comma-separated |
+| Pre-prod (environment `preprod`) | Production (repository variables) | Value |
+|---|---|---|
+| `MCP_AUDIENCE` | `PRODUCTION_MCP_AUDIENCE` | The install's own Typecast API app registration client ID (a GUID; v2 tokens carry it as `aud`) |
+| `MCP_CLIENTS` | `PRODUCTION_MCP_CLIENTS` | Allowed clients, each assigned to one account: `<client id>=<account id>`, comma-separated. The account ID is the UUID `get_profile` reports; an email still works for now, with a warning, but can change hands |
+
+The two targets never share settings. A production run refuses if `MCP_AUDIENCE` or
+`MCP_CLIENTS` exist at repository level, since pre-prod would inherit them, and a pre-prod
+run refuses if its values equal production's. Each install needs its own API app
+registration and relay.
+
+Optional: `TYPECAST_MCP_CALLS_PER_MINUTE` (default 60) and `TYPECAST_MCP_CALLS_PER_DAY`
+(1,000) per grant, held in memory, so they reset when the app restarts or scales to zero.
 | `MCP_TENANT_ID` | Optional; the directory that issues tokens (default: the subscription's) |
 
 Access tokens are v2 app-only Entra ID tokens for that audience carrying the
 `Typecast.Read` app role and `idtyp: app`. The API app registration must request
 `requestedAccessTokenVersion: 2` and the optional access-token claim `idtyp`;
-without it every token is refused. A token alone is not enough: the author must
+without it every token is refused. Set "Assignment required" on its enterprise
+application, so only the relay assigned the role can get a token at all. A token alone is not enough: the author must
 also add the client under Settings -> AI integrations, and can add only a client
-assigned to their own account in `MCP_CLIENTS`. Revoking it there
+assigned to their own account. Revoking it there
 takes effect on the next call. Grants never travel in backups, and a restore
 leaves none. Enable it on pre-prod first.
 

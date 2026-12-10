@@ -41,6 +41,12 @@ ADMIN_CLIENT = "aaaaaaaa-0000-4000-8000-000000000004"
 TESTER_CLIENT = "aaaaaaaa-0000-4000-8000-000000000005"  # conftest's test_user
 OTHER_CLIENT = "aaaaaaaa-0000-4000-8000-000000000002"  # allowed for nobody
 CLIENT_OF = {"alice": CLIENT, "bob": BOB_CLIENT, "admin": ADMIN_CLIENT}
+# Fixed account IDs, so the operator can assign clients to them (TYPECAST_MCP_CLIENTS).
+ACCOUNT_ID = {
+    "alice@example.com": uuid.UUID("11111111-aaaa-4aaa-8aaa-000000000001"),
+    "bob@example.com": uuid.UUID("11111111-aaaa-4aaa-8aaa-000000000002"),
+    "root@example.com": uuid.UUID("11111111-aaaa-4aaa-8aaa-000000000003"),
+}
 KID = "test-key"
 HOST = "typecast.test"
 RESOURCE = f"https://{HOST}/mcp"
@@ -59,9 +65,10 @@ def _env() -> dict[str, str]:
         "TYPECAST_MCP_AUDIENCE": AUDIENCE,
         "TYPECAST_MCP_CLIENTS": ",".join(
             [
-                f"{CLIENT}=alice@example.com",
-                f"{BOB_CLIENT}=bob@example.com",
-                f"{ADMIN_CLIENT}=root@example.com",
+                f"{CLIENT}={ACCOUNT_ID['alice@example.com']}",
+                f"{BOB_CLIENT}={ACCOUNT_ID['bob@example.com']}",
+                f"{ADMIN_CLIENT}={ACCOUNT_ID['root@example.com']}",
+                # Legacy email binding, still accepted for one rollout.
                 f"{TESTER_CLIENT}=tester@typecast.local",
             ]
         ),
@@ -139,7 +146,7 @@ async def mcp_client(mcp_app):
 
 def _user(email: str, *, admin=False, active=True) -> User:
     return User(
-        id=uuid.uuid4(),
+        id=ACCOUNT_ID.get(email) or uuid.uuid4(),
         email=email,
         username=email.split("@")[0],
         display_name=email.split("@")[0],
@@ -482,8 +489,9 @@ async def test_enabled_mcp_leaves_the_spa_alone(monkeypatch, tmp_path, session_f
         ({"TYPECAST_MCP_TENANT": ""}, "one directory"),
         ({"TYPECAST_MCP_AUDIENCE": ""}, "AUDIENCE"),
         ({"TYPECAST_MCP_CLIENTS": ""}, "TYPECAST_MCP_CLIENTS is not set"),
-        ({"TYPECAST_MCP_CLIENTS": CLIENT}, "<client id>=<account email>"),
-        ({"TYPECAST_MCP_CLIENTS": "relay=alice@example.com"}, "<client id>=<account email>"),
+        ({"TYPECAST_MCP_CLIENTS": CLIENT}, "<client id>=<account id>"),
+        ({"TYPECAST_MCP_CLIENTS": "relay=alice@example.com"}, "<client id>=<account id>"),
+        ({"TYPECAST_MCP_CLIENTS": f"{CLIENT}=not-an-id"}, "<client id>=<account id>"),
         (
             {
                 "TYPECAST_MCP_CLIENTS": (
@@ -495,6 +503,11 @@ async def test_enabled_mcp_leaves_the_spa_alone(monkeypatch, tmp_path, session_f
         ({"TYPECAST_MCP_AUDIENCE": f"api://{AUDIENCE}"}, "client ID"),
         ({"TYPECAST_MCP_ALLOWED_HOSTS": ""}, "ALLOWED_HOSTS"),
         ({"TYPECAST_MCP_RESOURCE_URL": "http://typecast.test/mcp"}, "https"),
+        ({"TYPECAST_MCP_CALLS_PER_MINUTE": "lots"}, "whole numbers"),
+        (
+            {"TYPECAST_MCP_CALLS_PER_MINUTE": "100", "TYPECAST_MCP_CALLS_PER_DAY": "50"},
+            "minute <= day",
+        ),
         ({"TYPECAST_MCP_RESOURCE_URL": "https://typecast.test/api"}, "end in /mcp"),
     ],
 )
@@ -516,7 +529,7 @@ def test_only_the_tenants_v2_issuer_is_used():
 
 def test_each_client_is_assigned_to_one_account():
     s = load_settings(_env())
-    assert s.owner_of(CLIENT.upper()) == "alice@example.com"
+    assert s.owner_of(CLIENT.upper()) == str(ACCOUNT_ID["alice@example.com"])
     assert s.owner_of(OTHER_CLIENT) is None
     assert CLIENT in s.allowed_clients and OTHER_CLIENT not in s.allowed_clients
 
@@ -527,7 +540,7 @@ async def test_reassigning_a_client_cuts_off_its_earlier_grant(
     """The operator moves alice's relay to bob: alice's grant stops working at once."""
     for name, value in _env().items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setenv("TYPECAST_MCP_CLIENTS", f"{CLIENT}=bob@example.com")
+    monkeypatch.setenv("TYPECAST_MCP_CLIENTS", f"{CLIENT}={ACCOUNT_ID['bob@example.com']}")
     monkeypatch.setattr(auth_service, "AUTH_MODE", "multi")
     monkeypatch.setattr(main, "async_session_factory", session_factory)
     app = main.create_app()
@@ -705,3 +718,41 @@ async def test_a_restore_clears_grants_and_ignores_any_in_the_archive(
         assert (await db.execute(select(func.count()).select_from(Work))).scalar_one() == len(
             library["works"]
         )
+
+
+async def test_an_account_id_binding_survives_an_email_change(mcp_client, library, session_factory):
+    async with session_factory() as db:
+        (await db.get(User, library["alice"].id)).email = "alice.renamed@example.com"
+        await db.commit()
+    result = await call(mcp_client, token(library["subjects"]["alice"]), "get_profile")
+    assert result["structuredContent"]["account_id"] == str(library["alice"].id)
+
+
+async def test_a_new_account_reusing_an_email_does_not_inherit_the_client(
+    grants_client, library, session_factory, test_user
+):
+    """Alice moves to a new address and someone else signs up as her old one: alice's
+    relay is assigned to her account ID, so the newcomer cannot claim it."""
+    async with session_factory() as db:
+        (await db.get(User, library["alice"].id)).email = "alice.renamed@example.com"
+        (await db.get(User, test_user.id)).email = "alice@example.com"
+        await db.commit()
+    body = {"label": "x", "subject": str(uuid.uuid4()), "client_id": CLIENT}
+    assert (await grants_client.post("/api/integrations", json=body)).status_code == 403
+
+
+async def test_a_legacy_email_binding_follows_the_address(mcp_app, session_factory, test_user):
+    """The deprecated form: why account IDs replace it. Renaming the account cuts off
+    a client bound by email."""
+    settings = mcp_app.state.mcp_settings
+    assert settings.assigned_to(TESTER_CLIENT, test_user.id, "tester@typecast.local")
+    assert not settings.assigned_to(TESTER_CLIENT, test_user.id, "renamed@typecast.local")
+    assert not settings.assigned_to(TESTER_CLIENT, uuid.uuid4(), "someone@else")
+
+
+def test_rate_limits_are_configurable():
+    s = load_settings(
+        {**_env(), "TYPECAST_MCP_CALLS_PER_MINUTE": "5", "TYPECAST_MCP_CALLS_PER_DAY": "50"}
+    )
+    validate(s, "multi")
+    assert (s.calls_per_minute, s.calls_per_day) == (5, 50)

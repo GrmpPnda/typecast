@@ -120,9 +120,15 @@ jobs:
           CUSTOM_HOSTNAME: ${{ vars.CUSTOM_HOSTNAME }}
           # "true" puts the environment and database in a virtual network.
           PRIVATE_NETWORKING: ${{ vars.PRIVATE_NETWORKING || 'false' }}
-          # MCP_AUDIENCE and MCP_CLIENTS switch on /mcp (docs/mcp-design.md). Unset: off.
-          MCP_AUDIENCE: ${{ vars.MCP_AUDIENCE }}
-          MCP_CLIENTS: ${{ vars.MCP_CLIENTS }}
+          # /mcp settings, per target and never shared (docs/mcp-design.md). Pre-prod
+          # reads MCP_* from its environment; production reads PRODUCTION_MCP_*
+          # from the repository. Chosen in the script below, not with && and ||
+          # here, where an empty pre-prod value would fall through to production's.
+          # Unset: MCP off for that target.
+          PREPROD_MCP_AUDIENCE: ${{ vars.MCP_AUDIENCE }}
+          PREPROD_MCP_CLIENTS: ${{ vars.MCP_CLIENTS }}
+          PRODUCTION_MCP_AUDIENCE: ${{ vars.PRODUCTION_MCP_AUDIENCE }}
+          PRODUCTION_MCP_CLIENTS: ${{ vars.PRODUCTION_MCP_CLIENTS }}
           MCP_TENANT_ID: ${{ vars.MCP_TENANT_ID }}
         run: |
           # Keep whatever image is running, so re-applying the template never
@@ -135,6 +141,32 @@ jobs:
           case "$PRIVATE_NETWORKING" in true|false) ;; *)
             echo "::error::PRIVATE_NETWORKING must be true or false, not '${PRIVATE_NETWORKING}'"; exit 1;;
           esac
+
+          # Each target gets only its own MCP settings, and neither can borrow
+          # the other's. In the production job (no environment) vars.MCP_* are
+          # repository values, which pre-prod would inherit if its environment
+          # lacked them; so they must not exist.
+          if [ "$TARGET" = production ]; then
+            if [ -n "$PREPROD_MCP_AUDIENCE$PREPROD_MCP_CLIENTS" ]; then
+              echo "::error title=MCP settings at repository level::MCP_AUDIENCE/MCP_CLIENTS are set for the whole repository, so pre-prod could inherit them. Keep them in the preprod environment only; production uses PRODUCTION_MCP_AUDIENCE and PRODUCTION_MCP_CLIENTS."
+              exit 1
+            fi
+            MCP_AUDIENCE="$PRODUCTION_MCP_AUDIENCE"; MCP_CLIENTS="$PRODUCTION_MCP_CLIENTS"
+          else
+            if [ -n "$PREPROD_MCP_AUDIENCE" ] && [ "$PREPROD_MCP_AUDIENCE" = "$PRODUCTION_MCP_AUDIENCE" ]; then
+              echo "::error title=Shared MCP audience::Pre-prod's MCP_AUDIENCE is production's. Pre-prod needs its own API app registration."
+              exit 1
+            fi
+            if [ -n "$PREPROD_MCP_CLIENTS" ] && [ "$PREPROD_MCP_CLIENTS" = "$PRODUCTION_MCP_CLIENTS" ]; then
+              echo "::error title=Shared MCP clients::Pre-prod's MCP_CLIENTS are production's. Pre-prod needs its own relay."
+              exit 1
+            fi
+            MCP_AUDIENCE="$PREPROD_MCP_AUDIENCE"; MCP_CLIENTS="$PREPROD_MCP_CLIENTS"
+          fi
+          if [ -n "$MCP_AUDIENCE" ] && [ -z "$MCP_CLIENTS" ]; then
+            echo "::error::MCP audience is set but no clients are; set both or neither."; exit 1
+          fi
+          if [ -n "$MCP_AUDIENCE" ]; then echo "MCP for $TARGET: on (audience $MCP_AUDIENCE)"; else echo "MCP for $TARGET: off"; fi
           params="$RUNNER_TEMP/params.json"
           umask 077
           trap 'rm -f "$params"' EXIT

@@ -167,7 +167,7 @@ def build(settings: MCPSettings, session_factory):
             fn
         )
 
-    limiter = GrantRateLimiter()
+    limiter = GrantRateLimiter(settings.calls_per_minute, settings.calls_per_day)
     server.typecast_limiter = limiter  # exposed for tests
 
     def begin(tool: str, scope: str) -> _Actor:

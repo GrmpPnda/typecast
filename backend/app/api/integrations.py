@@ -107,7 +107,7 @@ async def create_grant(
         raise HTTPException(status_code=409, detail="MCP is not enabled on this server.")
     # The operator assigns each client to one account; an author cannot claim a
     # client that is not theirs (another author's relay, or one never allowed).
-    if s.owner_of(body.client_id) != user.email.lower():
+    if not s.assigned_to(body.client_id, user.id, user.email):
         logger.warning(
             "User %s tried to grant client %s, not assigned to them", user.id, body.client_id
         )
