@@ -685,3 +685,24 @@ Duplicate client assignments are now refused at startup (`38a1cb0`).
 8. **Contract artifact.** The `tools/list` snapshot (work package 1.7) is committed as `docs/mcp-tools-v1.json`. The relay's allowlist is extended against that file after the pre-prod deploy, not against guessed inputs.
 
 **Tools in Phase 1:** `list_series`, `get_work`, `list_chapters`, `get_chapter`, `get_scene`, `get_section`, `search_manuscript`, `list_codex_entries`, `get_codex_entry`, `list_comments`, `get_editorial_context`, plus the Phase 0 tools.
+
+### 13.8 Phase 1 status (2026-12-09)
+
+Implemented on branch `mcp-phase1` (`31740e1`); not merged, not deployed. CI passed, including the Phase 1 suite run against PostgreSQL 16.
+
+- **Tools (contract v1):** `get_profile`, `list_works`, `list_series`, `get_work`, `list_chapters`, `get_chapter`, `get_scene`, `get_section`, `search_manuscript`, `list_codex_entries`, `get_codex_entry`, `list_comments`, `get_editorial_context`. All are read-only. Their schemas are in **`docs/mcp-tools-v1.json`** on that branch; build the relay allowlist from that file. A test fails if the schemas drift from it.
+- **Errors:** an `isError` result whose text is `Error executing tool <name>: ` followed by JSON `{"code", "message", ...}`. The prefix comes from the SDK. Parse from the first `{`. The codes are `NOT_FOUND`, `FORBIDDEN`, `INVALID_ARGUMENT`, `CONTENT_CHANGED` (with `current_content_hash`), `RATE_LIMITED` (with `retry_after_seconds`), and `LIMIT_EXCEEDED`. Arguments that fail schema validation produce the SDK's own plain-text error.
+- **Chunked text** (`get_scene`, `get_section`, `get_codex_entry`, and the instructions in `get_work`): each returns `{text, offset, next_offset, total_chars, content_hash}`, with offsets in code points. To continue, pass `offset = next_offset` and `expected_content_hash = content_hash`. Every response, envelope included, stays under 128 KiB.
+- **Tested:**
+  - Isolation: another account's ID gives `NOT_FOUND` on every ID parameter of every tool.
+  - Exact text: CRLF, emoji, quotes, and backslashes come back byte for byte. A 300,000-character scene reassembles exactly from chunks, each response under the cap.
+  - `CONTENT_CHANGED` is returned when the text changes mid-read.
+  - Search: case folding beyond ASCII ("STRASSE" finds "Straße"); literal `%`, `_`, quotes, and backslash; code-point offsets; reading order.
+  - Codex: entries come through series association, and associations to other accounts' works are hidden.
+  - Context: neighbors cross chapters; anything left out is reported.
+  - Rate limit: `retry_after_seconds`, applied per grant.
+  - Mutation checks: removing the owner filter from any of ten read functions fails the suite. The eleventh is a second filter behind another one.
+- **Next:**
+  1. The maintainer deploys `mcp-phase1` to pre-prod. No settings change is needed.
+  2. ChatGPT extends the relay against the catalog.
+  3. Live checks: a demo scene with its instructions and Codex, a made-up ID giving `NOT_FOUND`, and a chunked read.
