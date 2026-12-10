@@ -1995,6 +1995,15 @@ function AccountSection() {
           <span className="text-tc-secondary">{user?.email}</span>
           {user?.is_admin && " (administrator)"}
         </p>
+        {user?.id && (
+          <p className="text-xs text-tc-muted">
+            Account ID{" "}
+            <code className="text-tc-secondary break-all select-all">{user.id}</code>
+            <span className="block mt-0.5">
+              An operator assigns AI integration clients to this ID, which never changes.
+            </span>
+          </p>
+        )}
         {sso && (
           <p className="text-xs text-tc-muted">
             {provider
