@@ -780,3 +780,17 @@ Changes from 14.1 to 14.4 made during implementation, recorded there in full:
 - **R13** is enforced by tests: the tool catalog may not contain a lock tool, and `app/mcp_server/` may not refer to lock fields or `set_locked`.
 
 For Phase 2b, `save_content` is the only text-change path and it checks locks inside its own `UPDATE`, so any future MCP write inherits both the revision check and the lock check. Comments anchored with `expected_revision` (14.3) can use `content_revision`, which this change adds.
+
+### 14.6 MCP revision reads and lock flags (2026-12-22)
+
+Built on branch `mcp-history` (`0c79d68`), on top of the history and locks now live in production. Read-only, contract version 1 (additive). **Relay action:** add the four new tools to the allowlist from `docs/mcp-tools-v1.json` on that branch once it is merged.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `list_scene_revisions` | `scene_id`, [`limit`, `before`] | `current_revision`, `total`, `items` (revision, source, reason, restored_from, pinned, word_count, content_hash, created_at, updated_at, is_current), `next_before` |
+| `get_scene_revision` | `scene_id`, `revision`, [`offset`, `expected_content_hash`] | the summary fields plus `content` chunked like `get_scene` |
+| `list_section_revisions` / `get_section_revision` | `section_id` instead of `scene_id` | the same |
+
+All need `manuscript:read`. Another account's ID and a revision no longer kept (pruned, or folded into a later autosave) both answer `NOT_FOUND`. There is no restore tool (D18).
+
+Every read of manuscript text now also carries `revision`, `locked`, and `lock_level` (`scene`, `chapter`, `work`, or null): `get_scene`, `get_section`, `get_work`, `get_chapter` and its scene summaries, the sections in `get_work`, and the `get_editorial_context` target. The assistant should treat `locked: true` as "do not propose changes to apply" and tell the author that only they can unlock it, in Typecast. Phase 2b comments remain allowed on locked scenes (D21).
