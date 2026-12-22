@@ -794,3 +794,112 @@ Built on branch `mcp-history` (`0c79d68`), on top of the history and locks now l
 All need `manuscript:read`. Another account's ID and a revision no longer kept (pruned, or folded into a later autosave) both answer `NOT_FOUND`. There is no restore tool (D18).
 
 Every read of manuscript text now also carries `revision`, `locked`, and `lock_level` (`scene`, `chapter`, `work`, or null): `get_scene`, `get_section`, `get_work`, `get_chapter` and its scene summaries, the sections in `get_work`, and the `get_editorial_context` target. The assistant should treat `locked: true` as "do not propose changes to apply" and tell the author that only they can unlock it, in Typecast. Phase 2b comments remain allowed on locked scenes (D21).
+
+## 15. Writing through MCP: requirements (draft, 2026-12-22)
+
+Goal, from the maintainer: ChatGPT writes into Typecast directly (prose and review), instead of the author copying text across. This section turns the earlier write phases (5.4 review writes, 5.5 controlled revisions, 6.2 idempotency) into requirements, now that revision history and locks are live (`docs/scene-history.md`). **Status: draft for review by ChatGPT and decision by the maintainer. Nothing here is built.**
+
+### 15.1 What has changed since sections 4 to 6 were written
+
+- **Every text change is a revision**, attributed and restorable, through one save path (`revisions.save_content`) that checks `expected_revision` and every lock in the same `UPDATE`. An MCP write cannot be lost, cannot overwrite the author's unsaved work silently (the author's open editor gets the conflict banner), and cannot touch locked text.
+- **Locks** give the author an explicit way to say "do not touch this", which sections 4.3 and 6.1 tried to infer from work and scene status.
+- **The built-in AI assistant already writes prose directly**, setting a checkpoint so the author sees its changes highlighted with Accept and Revert. MCP writes can use the same mechanism.
+
+This makes the app-issued, single-use approval of 4.3 (D7) much less necessary: its purpose was to make a bad write impossible, and the new controls make a bad write visible and reversible instead. See 15.3.
+
+### 15.2 Capability tiers
+
+Each tier is a separate permission: an Entra app role on the relay's token **and** a switch on the integration grant that the author sets in Settings. Effective rights are the intersection, as today. Existing grants stay read-only until the author turns a tier on.
+
+| Tier | Scope | Entra app role | What it allows |
+| --- | --- | --- | --- |
+| Read (live) | `library:read`, `manuscript:read`, `codex:read`, `comments:read` | `Typecast.Read` | everything in Phase 1 and 14.6 |
+| Review (Phase 2b) | `comments:write` | `Typecast.Review` | add comments and suggested replacements; never changes prose |
+| Write (Phase 3) | `manuscript:write` | `Typecast.Write` | create scenes and chapters, change the text of unlocked scenes and sections |
+
+Codex writes (5.6) stay out of scope.
+
+### 15.3 Approval model for prose writes (decision D23)
+
+| Option | How it works | Cost |
+| --- | --- | --- |
+| **A. Apply, then review (recommended)** | The write lands as a new revision with source `mcp` and sets the scene's checkpoint, so the author sees the change highlighted with Accept and Revert (as for the built-in AI). History keeps every earlier version. Locked text is refused | Author reviews after the fact; a wrong change exists until reverted. Mitigated by tiers, locks, rate limits, and one-click revert |
+| B. Proposals | The write is stored as a pending proposal; the scene text does not change until the author accepts it in Typecast, which shows the diff | A new table, UI, and an extra step for every change; ChatGPT cannot build on its own previous paragraph until it is accepted |
+| C. App-issued approval (4.3) | The author clicks in Typecast to mint a single-use token bound to the scene, revision, and payload hash, and pastes it into ChatGPT | Strongest guarantee; impractical for a writing session |
+
+Recommendation: **A**, with B as a per-grant mode later if A proves too loose. Tool annotations mark prose writes `destructiveHint: true`, so a client that asks for confirmation before destructive actions does so. That is defense in depth, not authorization (4.3).
+
+### 15.4 Review tools (Phase 2b)
+
+As specified in 5.4 and amended by 14.3:
+
+- `add_comments(scene_id, expected_revision, idempotency_key, comments[1..50])`; each comment has `anchor_text`, optional `anchor_from`/`anchor_to` (code points into the exact Markdown), `content` (≤ 8 KiB), optional `suggestion` (≤ 8 KiB).
+- The anchor must match exactly and once (or exactly at the given offsets). There is no fuzzy matching. All comments are stored or none.
+- `expected_revision` must equal the scene's `content_revision` inside the transaction; otherwise `REVISION_CONFLICT`.
+- Each comment records `anchor_revision`, its source (`mcp`), and the grant. The author label comes from the grant (for example "ChatGPT"), never from the arguments.
+- Allowed on locked scenes (D21). Apply in the UI stays blocked while locked.
+- **Applying an MCP suggestion in the UI is strict.** If the scene has moved past `anchor_revision`, Apply re-finds the anchor exactly and refuses when it is gone or ambiguous. It never uses the fuzzy cascade that legacy comments use.
+- MCP cannot resolve, edit, or delete comments in this phase (proposed; see D27).
+
+### 15.5 Write tools (Phase 3)
+
+All need `manuscript:read` and `manuscript:write`, `expected_revision` where text exists, and `idempotency_key`. They go through `save_content` with source `mcp`, and every refusal from it maps to the contract error codes.
+
+| Tool | Arguments | Behaviour |
+| --- | --- | --- |
+| `write_scene` | `scene_id`, `expected_revision`, `content`, `reason`, `idempotency_key` | Replace the whole text. Up to 100 KiB of Markdown (request cap 256 KiB). Refuses emptying a scene that has text |
+| `edit_scene` | `scene_id`, `expected_revision`, `edits[1..20]`, `reason`, `idempotency_key` | Targeted edits in one revision: `replace` (exact unique `old_text`, or exact offsets, plus `new_text`), `insert_after` / `insert_before` (exact unique anchor), `append`. For long scenes, which cannot be resent whole: the 355,890-character test scene is 3.5 times the cap. All edits apply or none; positions refer to the text at `expected_revision` |
+| `create_scene` | `chapter_id`, `content`, `title`, `position` (end, or after a scene ID), `idempotency_key` | New scene in an unlocked chapter of an unlocked work |
+| `create_chapter` | `work_id`, `title`, `synopsis`, `position`, `idempotency_key` | New chapter in an unlocked work. Front and back matter rules as for the app |
+| `write_section` | `section_id`, `expected_revision`, `content`, `reason`, `idempotency_key` | As `write_scene`, for front and back matter |
+| `apply_suggestion` | `comment_id`, `expected_revision`, `idempotency_key` | Apply one comment's suggestion with the strict anchor rule of 15.4; resolves it. Needs `comments:read` too |
+
+Not offered: delete, move or reorder, split, restore, metadata or status changes, lock or unlock, Codex writes. The author does those in Typecast.
+
+Every write:
+
+- sets the scene's checkpoint when none is set, so the UI shows the change with Accept and Revert;
+- records source `mcp`, the grant, and `reason` on the revision;
+- returns a receipt: affected IDs, old and new revision, `content_hash`, word count, editor path, and `replayed`.
+
+### 15.6 Idempotency and audit
+
+- **Receipts table** `mcp_receipts`: keyed by grant and idempotency key (unique), with tool name, canonical payload hash, result JSON (IDs, revisions, hashes; no prose), and a timestamp.
+  - The receipt is written in the same transaction as the change.
+  - The same key with the same payload returns the stored result, still subject to current authorization.
+  - The same key with a different payload returns `IDEMPOTENCY_CONFLICT`.
+  - Receipts are kept 30 days, have role `portable.LOCAL` (never exported), and are cleared on restore.
+- **Revision attribution:** add `grant_id` (nullable, SET NULL) to `scene_revisions` and `section_revisions`. History then shows "ChatGPT (grant label)" rather than just the account.
+- **Comment attribution:** add `source`, `grant_id`, and `anchor_revision` to `comments`.
+- **Logs:** every write logs grant, tool, target IDs, revisions, and byte counts, never the prose.
+
+### 15.7 Limits
+
+- **Write budget per grant**, separate from the read budget: 30 writes per hour and 300 per day (proposed, configurable).
+- **Size caps:** 100 KiB per `write_scene` or `write_section`, 20 edits and 64 KiB of new text per `edit_scene`, and 50 comments per `add_comments`.
+- **Status rule:** to be decided in D25.
+
+### 15.8 What the author sees in Typecast
+
+- MCP changes appear in History with source "ChatGPT" (from the grant label) and its `reason`.
+- The changed scene shows the AI-change highlight with Accept and Revert, as for the built-in AI.
+- If the author has the scene open with unsaved edits, their next save gets the conflict banner (built in the history change): Compare, Save mine over it, or Discard mine. Nothing is lost either way.
+- Settings → AI integrations shows each grant's tiers with switches, last use, and a count of writes in the last 24 hours.
+
+### 15.9 Validation needed from ChatGPT
+
+1. Can a ChatGPT Site relay on Plus call non-read-only tools, and does ChatGPT ask the user before calling a tool marked `destructiveHint: true`? If it never asks, option A relies entirely on the server-side controls, which is acceptable but should be known.
+2. The relay must forward `idempotency_key` unchanged on retries and generate a new one per intended change.
+3. Can the relay pass a 100 KiB argument? If not, `edit_scene` and `append` carry long text in pieces.
+
+### 15.10 Decisions requested
+
+| # | Question | Recommendation |
+| --- | --- | --- |
+| D23 | Approval model for prose writes | A: apply, then review, with checkpoint and history (15.3) |
+| D24 | Permission tiers | Two new Entra roles (`Typecast.Review`, `Typecast.Write`) plus per-grant switches the author sets |
+| D25 | May MCP change text in a scene marked final, or a work marked complete or published, that is not locked? | No: refuse `CONTENT_LOCKED` unless the author locks or unlocks explicitly. Status already means "done" to most authors, and locks stay the one way to say "never" |
+| D26 | Structure writes | `create_scene` and `create_chapter` yes; delete, move, and split no |
+| D27 | Comment management by MCP | Add only in 2b; resolving its own comments later if needed |
+| D28 | Order of delivery | 2b (review), then 3 (write), each to pre-prod first and with its own production enablement step, as for Phases 0 and 1 |
+| D29 | Write budget | 30 per hour, 300 per day per grant |
