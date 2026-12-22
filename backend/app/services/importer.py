@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models._revision_events import creating
 from app.models.chapter import Chapter
 from app.models.scene import Scene
 from app.models.work import Work
@@ -282,33 +283,34 @@ async def import_markdown(
     else:
         structure = _fallback_parse(content)
 
-    work_repo = SQLAlchemyRepository(db, Work)
-    chapter_repo = SQLAlchemyRepository(db, Chapter)
-    scene_repo = SQLAlchemyRepository(db, Scene)
+    with creating("import"):
+        work_repo = SQLAlchemyRepository(db, Work)
+        chapter_repo = SQLAlchemyRepository(db, Chapter)
+        scene_repo = SQLAlchemyRepository(db, Scene)
 
-    work = await work_repo.create(
-        title=title_override or structure.get("title", "Untitled"),
-        author=author_override or structure.get("author", "Unknown"),
-        description=structure.get("description"),
-    )
-
-    for ch_idx, ch_data in enumerate(structure.get("chapters", [])):
-        chapter = await chapter_repo.create(
-            work_id=work.id,
-            title=ch_data.get("title") or "",
-            number=ch_data.get("number", ch_idx + 1),
-            sort_order=ch_idx,
+        work = await work_repo.create(
+            title=title_override or structure.get("title", "Untitled"),
+            author=author_override or structure.get("author", "Unknown"),
+            description=structure.get("description"),
         )
 
-        for sc_idx, sc_data in enumerate(ch_data.get("scenes", [])):
-            scene_content = sc_data.get("content", "")
-            await scene_repo.create(
-                chapter_id=chapter.id,
-                title=sc_data.get("title"),
-                content=scene_content,
-                sort_order=sc_idx,
-                word_count=len(scene_content.split()) if scene_content else 0,
+        for ch_idx, ch_data in enumerate(structure.get("chapters", [])):
+            chapter = await chapter_repo.create(
+                work_id=work.id,
+                title=ch_data.get("title") or "",
+                number=ch_data.get("number", ch_idx + 1),
+                sort_order=ch_idx,
             )
+
+            for sc_idx, sc_data in enumerate(ch_data.get("scenes", [])):
+                scene_content = sc_data.get("content", "")
+                await scene_repo.create(
+                    chapter_id=chapter.id,
+                    title=sc_data.get("title"),
+                    content=scene_content,
+                    sort_order=sc_idx,
+                    word_count=len(scene_content.split()) if scene_content else 0,
+                )
 
     await db.refresh(work)
     return work

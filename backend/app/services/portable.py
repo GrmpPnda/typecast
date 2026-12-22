@@ -73,6 +73,8 @@ TABLE_ROLES: dict[str, str] = {
     "scenes": CONTENT,
     "sections": CONTENT,
     "comments": CONTENT,
+    "scene_revisions": CONTENT,
+    "section_revisions": CONTENT,
     "images": CONTENT,
     "codex_entries": CONTENT,
     "codex_associations": CONTENT,

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import paths
+from app import mcp_server, paths
 from app.api import (
     ai,
     auth,
@@ -40,12 +40,13 @@ from app.api import (
     users,
     works,
 )
+from app.api import revisions as revisions_api
 from app.api.deps import get_current_user, require_admin
 from app.api.ownership import enforce_path_ownership
-from app import mcp_server
 from app.db.engine import async_session_factory, init_db
 from app.logging_config import setup_logging
 from app.middleware import RequestLoggingMiddleware
+from app.services import revisions as revision_service
 
 setup_logging()
 logger = logging.getLogger("typecast.app")
@@ -181,6 +182,7 @@ def create_app() -> FastAPI:
         (comments.router, "/api", "comments"),
         (codex.router, "/api/codex", "codex"),
         (sections.router, "/api", "sections"),
+        (revisions_api.router, "/api", "revisions"),
         (imports.router, "/api", "import"),
         (profiles.router, "/api/profiles", "profiles"),
         (uploads.router, "/api", "uploads"),
@@ -201,6 +203,29 @@ def create_app() -> FastAPI:
     # Not a StaticFiles mount: every file is served only to the account it
     # belongs to (see app/api/files.py).
     app.include_router(files.router, prefix="/uploads", tags=["uploads"])
+
+    @app.exception_handler(revision_service.ContentLockedError)
+    async def content_locked_handler(request: Request, exc: revision_service.ContentLockedError):
+        logger.info("Refused %s %s: %s locked", request.method, request.url.path, exc.level)
+        return JSONResponse(
+            status_code=423,
+            content={"detail": str(exc), "code": "CONTENT_LOCKED", "lock_level": exc.level},
+        )
+
+    @app.exception_handler(revision_service.RevisionConflictError)
+    async def revision_conflict_handler(request: Request, exc: revision_service.RevisionConflictError):
+        logger.info(
+            "Refused %s %s: stale revision (now %d)",
+            request.method, request.url.path, exc.current_revision,
+        )
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(exc),
+                "code": "REVISION_CONFLICT",
+                "current_revision": exc.current_revision,
+            },
+        )
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):

@@ -213,6 +213,7 @@ async def two_accounts(session_factory):
     ids = {
         "work_id": work.id, "series_id": series.id, "chapter_id": chapter.id,
         "scene_id": scene.id, "comment_id": comment.id, "section_id": section.id,
+        "revision": 1,
         "conversation_id": conversation.id, "entry_id": entry.id,
         "image_id": image.id, "codex_image_id": codex_image.id,
         "font_id": font.id, "profile_id": profile.id, "user_id": alice.id,

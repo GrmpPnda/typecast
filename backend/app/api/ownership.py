@@ -158,9 +158,10 @@ _KIND_BY_PARAM = {
     "entry_id": "codex_entry",
     "grant_id": "integration_grant",
 }
-# Not resource IDs owned by an account: install-wide resources, accounts, and
-# the sign-in provider name.
-NOT_OWNED_PARAMS = frozenset({"font_id", "profile_id", "user_id", "provider_id"})
+# Not resource IDs owned by an account: install-wide resources, accounts, the
+# sign-in provider name, and a revision number, which only means something
+# inside the scene or section ID beside it (that ID is checked).
+NOT_OWNED_PARAMS = frozenset({"font_id", "profile_id", "user_id", "provider_id", "revision"})
 
 
 def ownership_kind(route_path: str, param: str) -> str | None:

@@ -3,9 +3,9 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft, FileText, Settings, BookOpen, Trash2, BookOpenCheck,
   ChevronUp, ChevronDown, ChevronRight, ImagePlus, X, Download, Layers,
-  Cloud, ExternalLink,
+  Cloud, ExternalLink, Lock, LockOpen,
 } from "lucide-react";
-import { getWork } from "@/api/works";
+import { getWork, lockWork, unlockWork } from "@/api/works";
 import { uploadCover, deleteCover, setCoverFromImage } from "@/api/uploads";
 import CoverPicker from "@/components/CoverPicker";
 import { listChapters, createChapter, deleteChapter, reorderChapters } from "@/api/chapters";
@@ -302,8 +302,28 @@ export default function WorkDetail() {
     staleTime: 60_000,
   });
 
+  // A refusal from the server (most often a lock), shown above the contents.
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const showRefusal = (err: unknown) => {
+    const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+    setRefusal(detail || "That change could not be made.");
+  };
+
+  const lockMutation = useMutation({
+    mutationFn: (lock: boolean) => (lock ? lockWork(id!) : unlockWork(id!)),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["work", id], updated);
+      queryClient.invalidateQueries({ queryKey: ["chapters", { workId: id }] });
+      queryClient.invalidateQueries({ queryKey: ["chapter"] });
+      queryClient.invalidateQueries({ queryKey: ["scenes"] });
+      queryClient.invalidateQueries({ queryKey: ["sections", { workId: id }] });
+      setRefusal(null);
+    },
+  });
+
   const createChapterMutation = useMutation({
     mutationFn: createChapter,
+    onError: showRefusal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["chapters", { workId: id }] });
       setShowNewChapter(false);
@@ -313,6 +333,7 @@ export default function WorkDetail() {
 
   const deleteChapterMutation = useMutation({
     mutationFn: deleteChapter,
+    onError: showRefusal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["chapters", { workId: id }] });
     },
@@ -331,6 +352,7 @@ export default function WorkDetail() {
       await createScene({ chapter_id: chapter.id, sort_order: 0 });
       return chapter;
     },
+    onError: showRefusal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["chapters", { workId: id }] });
       setShowAddFrontMatter(false);
@@ -340,6 +362,7 @@ export default function WorkDetail() {
 
   const deleteSectionMutation = useMutation({
     mutationFn: deleteSection,
+    onError: showRefusal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["sections", { workId: id }] });
     },
@@ -381,6 +404,10 @@ export default function WorkDetail() {
   const reorderMutation = useMutation({
     mutationFn: (items: { id: string; sort_order: number; number?: number | null }[]) =>
       reorderChapters(id!, items),
+    onError: (err) => {
+      showRefusal(err);
+      queryClient.invalidateQueries({ queryKey: ["chapters", { workId: id }] });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["chapters", { workId: id }] });
     },
@@ -591,7 +618,14 @@ export default function WorkDetail() {
           {/* On a phone the actions go under the title; beside it they ran off the screen. */}
           <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-4">
             <div className="min-w-0">
-              <h1 className="text-xl md:text-2xl font-bold">{work.title}</h1>
+              <h1 className="flex items-center gap-2 text-xl md:text-2xl font-bold">
+                {work.title}
+                {work.locked_at && (
+                  <span className="flex items-center gap-1 text-xs font-normal text-tc-warning">
+                    <Lock size={12} /> Locked
+                  </span>
+                )}
+              </h1>
               {work.author && (
                 <p className="text-tc-tertiary text-sm mt-1">by {work.author}</p>
               )}
@@ -622,6 +656,25 @@ export default function WorkDetail() {
                 <Layers size={18} />
               </Link>
               <button
+                onClick={() => {
+                  if (work.locked_at) {
+                    if (confirm("Unlock this work? Its chapters, scenes, and sections can be changed again. Chapters and scenes locked on their own stay locked.")) {
+                      lockMutation.mutate(false);
+                    }
+                  } else if (confirm("Lock this work? Nothing in it can be changed (by you, the AI assistant, or an integration) until you unlock it. Details like status and notes stay editable.")) {
+                    lockMutation.mutate(true);
+                  }
+                }}
+                className={`p-2 rounded-lg transition-colors ${
+                  work.locked_at
+                    ? "text-tc-warning hover:bg-tc-overlay"
+                    : "text-tc-tertiary hover:text-tc-secondary hover:bg-tc-overlay"
+                }`}
+                title={work.locked_at ? "Locked: click to unlock" : "Lock against changes"}
+              >
+                {work.locked_at ? <Lock size={18} /> : <LockOpen size={18} />}
+              </button>
+              <button
                 onClick={() => setShowExport(!showExport)}
                 className={`p-2 rounded-lg transition-colors ${
                   showExport
@@ -636,6 +689,15 @@ export default function WorkDetail() {
           </div>
         </div>
       </div>
+
+      {refusal && (
+        <div className="mt-4 flex items-start gap-2 px-3 py-2 rounded-lg bg-tc-error-subtle border border-tc-error/40 text-sm text-tc-error">
+          <span className="flex-1">{refusal}</span>
+          <button onClick={() => setRefusal(null)} className="p-0.5" title="Dismiss">
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {showExport && (
         <div className="mb-6 p-4 bg-tc-overlay rounded-lg border border-tc-subtle">
@@ -829,7 +891,7 @@ export default function WorkDetail() {
         icon={<BookOpen size={14} />}
         onAdd={() => setShowAddFrontMatter(true)}
         addLabel="+ Add"
-        showAdd={!showAddFrontMatter}
+        showAdd={!showAddFrontMatter && !work.locked_at}
       >
         {showAddFrontMatter && (
           <div className="mb-2 p-3 bg-tc-overlay rounded-lg flex items-center gap-2">
@@ -864,7 +926,7 @@ export default function WorkDetail() {
                 <BookOpen size={14} className="text-tc-muted" />
                 <span className="text-tc-secondary">{ch.title}</span>
               </div>
-              <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all">
+              <div className={`flex items-center gap-1 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all ${work.locked_at ? "hidden" : ""}`}>
                 <button
                   onClick={(e) => { e.stopPropagation(); moveMatterChapter(frontMatterChapters, idx, -1); }}
                   disabled={idx === 0 || reorderMutation.isPending}
@@ -905,7 +967,7 @@ export default function WorkDetail() {
               </div>
               <button
                 onClick={(e) => { e.preventDefault(); deleteSectionMutation.mutate(s.id); }}
-                className="text-tc-muted hover:text-tc-error opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all"
+                className={`text-tc-muted hover:text-tc-error opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all ${work.locked_at ? "hidden" : ""}`}
               >
                 <Trash2 size={14} />
               </button>
@@ -919,7 +981,7 @@ export default function WorkDetail() {
         icon={<FileText size={14} />}
         onAdd={() => setShowNewChapter(true)}
         addLabel="+ Add"
-        showAdd={!showNewChapter}
+        showAdd={(!showNewChapter) && !work.locked_at}
       >
         {showNewChapter && (
           <div className="mb-2 p-3 bg-tc-overlay rounded-lg">
@@ -973,8 +1035,11 @@ export default function WorkDetail() {
                 <h3 className="font-medium">
                   {chapter.title || `Chapter ${chapter.number ?? index + 1}`}
                 </h3>
+                {chapter.locked_at && (
+                  <Lock size={12} className="text-tc-warning" aria-label="Chapter locked" />
+                )}
               </Link>
-              <div className="flex items-center gap-1">
+              <div className={`flex items-center gap-1 ${work.locked_at || chapter.locked_at ? "hidden" : ""}`}>
                 <div className="flex flex-col opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all">
                   <button
                     onClick={() => {
@@ -1024,7 +1089,7 @@ export default function WorkDetail() {
         icon={<BookOpen size={14} />}
         onAdd={() => setShowAddBackMatter(true)}
         addLabel="+ Add"
-        showAdd={!showAddBackMatter}
+        showAdd={!showAddBackMatter && !work.locked_at}
       >
         {showAddBackMatter && (
           <div className="mb-2 p-3 bg-tc-overlay rounded-lg flex items-center gap-2">
@@ -1059,7 +1124,7 @@ export default function WorkDetail() {
                 <BookOpen size={14} className="text-tc-muted" />
                 <span className="text-tc-secondary">{ch.title}</span>
               </div>
-              <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all">
+              <div className={`flex items-center gap-1 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all ${work.locked_at ? "hidden" : ""}`}>
                 <button
                   onClick={(e) => { e.stopPropagation(); moveMatterChapter(backMatterChapters, idx, -1); }}
                   disabled={idx === 0 || reorderMutation.isPending}
@@ -1100,7 +1165,7 @@ export default function WorkDetail() {
               </div>
               <button
                 onClick={(e) => { e.preventDefault(); deleteSectionMutation.mutate(s.id); }}
-                className="text-tc-muted hover:text-tc-error opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all"
+                className={`text-tc-muted hover:text-tc-error opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all ${work.locked_at ? "hidden" : ""}`}
               >
                 <Trash2 size={14} />
               </button>

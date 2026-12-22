@@ -45,9 +45,16 @@ export interface Work {
   cover_image_path: string | null;
   website: string | null;
   default_profile_id: string | null;
+  /** Revisions kept per scene and section; null inherits the account's, 0 keeps all. */
+  revision_retention?: number | null;
+  /** Set while the whole work is locked against changes. */
+  locked_at?: string | null;
   created_at: string;
   updated_at: string;
 }
+
+/** Which level stops a text from being changed, if any. */
+export type LockLevel = "scene" | "chapter" | "work" | null;
 
 export interface CreateWork {
   title: string;
@@ -92,6 +99,7 @@ export interface UpdateWork {
   sort_order?: number;
   status?: Work["status"];
   default_profile_id?: string | null;
+  revision_retention?: number | null;
 }
 
 export interface Chapter {
@@ -102,6 +110,8 @@ export interface Chapter {
   show_title: boolean;
   notes: string;
   sort_order: number;
+  locked_at?: string | null;
+  lock_level?: LockLevel;
   created_at: string;
   updated_at: string;
 }
@@ -133,6 +143,10 @@ export interface Scene {
   status: "outline" | "draft" | "revision" | "final";
   pov_character: string | null;
   checkpoint: string | null;
+  /** Latest revision number of `content`; send it back as expected_revision. */
+  content_revision: number;
+  locked_at?: string | null;
+  lock_level?: LockLevel;
   created_at: string;
   updated_at: string;
 }
@@ -154,6 +168,10 @@ export interface UpdateScene {
   sort_order?: number;
   status?: Scene["status"];
   pov_character?: string;
+  /** The content_revision the editor last loaded; required with content. */
+  expected_revision?: number;
+  /** Random per open editor; see newEditSession(). */
+  edit_session?: string;
 }
 
 export type SectionType =
@@ -178,6 +196,8 @@ export interface Section {
   include_in_toc: boolean;
   include_page_numbers: boolean;
   start_recto: boolean;
+  content_revision: number;
+  lock_level?: LockLevel;
   created_at: string;
   updated_at: string;
 }
@@ -202,6 +222,40 @@ export interface UpdateSection {
   include_in_toc?: boolean;
   include_page_numbers?: boolean;
   start_recto?: boolean;
+  expected_revision?: number;
+  /** Random per open editor; see newEditSession(). */
+  edit_session?: string;
+}
+
+export type RevisionSource =
+  | "baseline" | "created" | "editor" | "ai_chat" | "comment_apply"
+  | "comment_revert" | "comment_rewrite" | "restore" | "split" | "import";
+
+export interface RevisionSummary {
+  revision: number;
+  word_count: number;
+  content_hash: string;
+  source: RevisionSource | string;
+  reason: string | null;
+  restored_from: number | null;
+  pinned: boolean;
+  actor_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+  is_current: boolean;
+}
+
+export interface RevisionList {
+  current_revision: number;
+  /** Revisions kept; 0 means unlimited. */
+  retention: number;
+  total: number;
+  items: RevisionSummary[];
+  next_before: number | null;
+}
+
+export interface RevisionDetail extends RevisionSummary {
+  content: string;
 }
 
 export interface CodexImage {

@@ -3,10 +3,13 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_user
 from app.db.engine import get_db
 from app.models.chapter import Chapter
+from app.models.user import User
 from app.repositories.sqlalchemy_repo import SQLAlchemyRepository
 from app.schemas.chapter import (
     ChapterCreate,
@@ -14,6 +17,7 @@ from app.schemas.chapter import (
     ChapterResponse,
     ChapterUpdate,
 )
+from app.services import revisions
 
 router = APIRouter()
 
@@ -41,21 +45,41 @@ def get_repo(db: AsyncSession = Depends(get_db)) -> SQLAlchemyRepository[Chapter
     return SQLAlchemyRepository(db, Chapter)
 
 
-@router.get("/{work_id}/chapters", response_model=list[ChapterResponse])
-async def list_chapters(
-    work_id: uuid.UUID, repo: SQLAlchemyRepository[Chapter] = Depends(get_repo)
-):
-    return await repo.get_all(work_id=work_id)
+async def _with_locks(db: AsyncSession, chapters: list[Chapter]) -> list[Chapter]:
+    """Attach each chapter's effective lock: its own, else its work's."""
+    work_locked: dict = {}
+    for chapter in chapters:
+        if chapter.work_id not in work_locked:
+            work_locked[chapter.work_id] = bool(
+                await revisions.work_lock_level(db, chapter.work_id)
+            )
+        chapter.lock_level = (
+            "chapter" if chapter.locked_at else ("work" if work_locked[chapter.work_id] else None)
+        )
+    return chapters
 
 
-@router.get("/chapters/{chapter_id}", response_model=ChapterResponse)
-async def get_chapter(
-    chapter_id: uuid.UUID, repo: SQLAlchemyRepository[Chapter] = Depends(get_repo)
-):
-    chapter = await repo.get_by_id(chapter_id)
+async def _load(db: AsyncSession, chapter_id: uuid.UUID) -> Chapter:
+    chapter = (
+        await db.execute(select(Chapter).where(Chapter.id == chapter_id))
+    ).scalar_one_or_none()
     if chapter is None:
         raise HTTPException(status_code=404, detail="Chapter not found")
     return chapter
+
+
+@router.get("/{work_id}/chapters", response_model=list[ChapterResponse])
+async def list_chapters(
+    work_id: uuid.UUID,
+    repo: SQLAlchemyRepository[Chapter] = Depends(get_repo),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _with_locks(db, await repo.get_all(work_id=work_id))
+
+
+@router.get("/chapters/{chapter_id}", response_model=ChapterResponse)
+async def get_chapter(chapter_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+    return (await _with_locks(db, [await _load(db, chapter_id)]))[0]
 
 
 @router.post("/{work_id}/chapters", response_model=ChapterResponse, status_code=201)
@@ -64,8 +88,7 @@ async def create_chapter(
     data: ChapterCreate,
     db: AsyncSession = Depends(get_db),
 ):
-    from sqlalchemy import select
-
+    await revisions.ensure_work_unlocked(db, work_id, "add chapters to")
     result = await db.execute(
         select(Chapter).where(Chapter.work_id == work_id)
     )
@@ -110,28 +133,64 @@ async def create_chapter(
     db.add(chapter)
     await db.commit()
     await db.refresh(chapter)
-    return chapter
+    return (await _with_locks(db, [chapter]))[0]
 
 
 @router.put("/chapters/{chapter_id}", response_model=ChapterResponse)
 async def update_chapter(
     chapter_id: uuid.UUID,
     data: ChapterUpdate,
-    repo: SQLAlchemyRepository[Chapter] = Depends(get_repo),
+    db: AsyncSession = Depends(get_db),
 ):
-    chapter = await repo.update(chapter_id, **data.model_dump(exclude_unset=True))
-    if chapter is None:
-        raise HTTPException(status_code=404, detail="Chapter not found")
-    return chapter
+    """Update chapter details. Title, synopsis, and notes stay editable while
+    locked; moving or renumbering does not."""
+    chapter = await _load(db, chapter_id)
+    fields = data.model_dump(exclude_unset=True)
+    if any(
+        key in fields and fields[key] != getattr(chapter, key) for key in ("sort_order", "number")
+    ):
+        await revisions.ensure_chapter_unlocked(db, chapter_id, "move")
+    for key, value in fields.items():
+        setattr(chapter, key, value)
+    await db.commit()
+    await db.refresh(chapter)
+    return (await _with_locks(db, [chapter]))[0]
 
 
 @router.delete("/chapters/{chapter_id}", status_code=204)
-async def delete_chapter(
-    chapter_id: uuid.UUID, repo: SQLAlchemyRepository[Chapter] = Depends(get_repo)
+async def delete_chapter(chapter_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+    chapter = await _load(db, chapter_id)
+    await revisions.ensure_chapter_unlocked(db, chapter_id, "delete", scenes=True)
+    await db.delete(chapter)
+    await db.commit()
+
+
+@router.post("/chapters/{chapter_id}/lock", response_model=ChapterResponse)
+async def lock_chapter(
+    chapter_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    deleted = await repo.delete(chapter_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Chapter not found")
+    """Lock the chapter and, through it, every scene in it."""
+    chapter = await _load(db, chapter_id)
+    revisions.set_locked(chapter, user.id, True)
+    await db.commit()
+    await db.refresh(chapter)
+    return (await _with_locks(db, [chapter]))[0]
+
+
+@router.delete("/chapters/{chapter_id}/lock", response_model=ChapterResponse)
+async def unlock_chapter(
+    chapter_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Clear the chapter's own lock. Scene locks and a work lock still apply."""
+    chapter = await _load(db, chapter_id)
+    revisions.set_locked(chapter, user.id, False)
+    await db.commit()
+    await db.refresh(chapter)
+    return (await _with_locks(db, [chapter]))[0]
 
 
 @router.put("/{work_id}/chapters/reorder", response_model=list[ChapterResponse])
@@ -140,6 +199,7 @@ async def reorder_chapters(
     data: ChapterReorder,
     db: AsyncSession = Depends(get_db),
 ):
+    await revisions.ensure_work_unlocked(db, work_id, "reorder")
     repo = SQLAlchemyRepository(db, Chapter)
     chapters = await repo.get_all(work_id=work_id)
     by_id = {ch.id: ch for ch in chapters}
@@ -147,10 +207,15 @@ async def reorder_chapters(
         ch = by_id.get(item.id)
         if ch is None:
             continue
+        moved = ch.sort_order != item.sort_order or (
+            item.number is not None and ch.number != item.number
+        )
+        if moved and ch.locked_at is not None:
+            raise revisions.ContentLockedError("chapter", "move")
         ch.sort_order = item.sort_order
         if item.number is not None:
             ch.number = item.number
     await db.commit()
     result = await repo.get_all(work_id=work_id)
     result.sort(key=lambda c: c.sort_order)
-    return result
+    return await _with_locks(db, result)

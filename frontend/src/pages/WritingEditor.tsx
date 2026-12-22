@@ -1,7 +1,10 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useBlocker } from "react-router-dom";
-import { ArrowLeft, Save, StickyNote, X, ClipboardCopy } from "lucide-react";
+import { ArrowLeft, Save, StickyNote, X, ClipboardCopy, History, Lock } from "lucide-react";
+import Markdown from "react-markdown";
 import { getScene, updateScene } from "@/api/scenes";
+import { newEditSession, saveRefusal } from "@/api/revisions";
+import RevisionHistory from "@/components/RevisionHistory";
 import { listImages } from "@/api/images";
 import { listCodexEntries } from "@/api/codex";
 import { listConfig } from "@/api/config";
@@ -22,6 +25,19 @@ export default function WritingEditor() {
   const [sceneStatus, setSceneStatus] = useState<Scene["status"]>("draft");
   const debounceTimer = useRef<ReturnType<typeof setTimeout>>();
   const notesTimer = useRef<ReturnType<typeof setTimeout>>();
+  // Autosave bookkeeping. `baseRevision` is the revision the text in the
+  // editor was built on; each save sends it and advances it only once the
+  // server confirms. Saves never overlap: one waiting behind another is sent
+  // with the revision the first one produced.
+  const baseRevision = useRef<number | null>(null);
+  const editSession = useRef(newEditSession());
+  const inFlight = useRef(false);
+  const queued = useRef<string | null>(null);
+  const [conflict, setConflict] = useState<number | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const conflictRef = useRef<number | null>(null);
+  conflictRef.current = conflict;
 
   const { data: scene } = useQuery({
     queryKey: ["scene", sceneId],
@@ -56,28 +72,69 @@ export default function WritingEditor() {
   const customDictionary = codexEntries.map((e) => e.name);
   const globalSpellcheck = config.find((c) => c.key === "spellcheck_enabled")?.value !== "false";
 
-  const saveMutation = useMutation({
-    mutationFn: (newContent: string) =>
-      updateScene(sceneId!, { content: newContent }),
-    onMutate: () => setSaving(true),
-    onSettled: () => {
-      setSaving(false);
-      setDirty(false);
+  const send = useCallback(
+    async (text: string, expected?: number) => {
+      if (inFlight.current) {
+        queued.current = text;
+        return;
+      }
+      if (conflictRef.current !== null && expected === undefined) return; // wait for the author
+      inFlight.current = true;
+      setSaving(true);
+      try {
+        const saved = await updateScene(sceneId!, {
+          content: text,
+          expected_revision: expected ?? baseRevision.current ?? undefined,
+          edit_session: editSession.current,
+        });
+        baseRevision.current = saved.content_revision;
+        setConflict(null);
+        setSaveError(null);
+        queryClient.setQueryData(["scene", sceneId], saved);
+        queryClient.invalidateQueries({ queryKey: ["revisions", "scene", sceneId] });
+        if (queued.current === null) setDirty(false);
+      } catch (err) {
+        const refusal = saveRefusal(err);
+        queued.current = null; // never retry over someone else's change
+        if (refusal?.code === "REVISION_CONFLICT") setConflict(refusal.current);
+        else if (refusal?.code === "CONTENT_LOCKED") {
+          setSaveError(`This ${refusal.level} was locked, so your last changes were not saved. Copy them out, or unlock it and save again.`);
+          queryClient.invalidateQueries({ queryKey: ["scene", sceneId] });
+        } else setSaveError("Autosave failed. Your text is still here; it will retry on the next change.");
+      } finally {
+        inFlight.current = false;
+        setSaving(false);
+        const next = queued.current;
+        queued.current = null;
+        if (next !== null) void send(next);
+      }
     },
-  });
+    [sceneId, queryClient]
+  );
 
   const notesMutation = useMutation({
     mutationFn: (newNotes: string) =>
       updateScene(sceneId!, { notes: newNotes }),
   });
 
+  // Take the server's text only when there is nothing unsaved here, so a
+  // refetch (window focus, another tab's save) never overwrites typing.
+  const dirtyRef = useRef(false);
+  const notesLoaded = useRef(false);
+  dirtyRef.current = dirty;
   useEffect(() => {
-    if (scene) {
+    if (!scene) return;
+    if (baseRevision.current === null || (!dirtyRef.current && scene.content_revision !== baseRevision.current)) {
       setContent(scene.content);
       setWordCount(scene.word_count);
-      setNotes(scene.notes);
-      setSceneStatus(scene.status);
+      baseRevision.current = scene.content_revision;
     }
+    // Notes autosave on their own; take them from the server once, on load.
+    if (!notesLoaded.current) {
+      setNotes(scene.notes);
+      notesLoaded.current = true;
+    }
+    setSceneStatus(scene.status);
   }, [scene]);
 
   const countWords = useCallback((text: string) => {
@@ -96,16 +153,31 @@ export default function WritingEditor() {
         clearTimeout(debounceTimer.current);
       }
       debounceTimer.current = setTimeout(() => {
-        saveMutation.mutate(newContent);
+        void send(newContent);
       }, 1500);
     },
-    [saveMutation, countWords]
+    [send, countWords]
   );
 
   const handleSave = useCallback(() => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
-    saveMutation.mutate(content);
-  }, [saveMutation, content]);
+    void send(content);
+  }, [send, content]);
+
+  const saveMineOverIt = () => {
+    if (conflict === null) return;
+    editSession.current = newEditSession();
+    void send(content, conflict);
+  };
+
+  const discardMine = () => {
+    if (!confirm("Discard your edits and load the latest text?")) return;
+    setConflict(null);
+    setDirty(false);
+    baseRevision.current = null; // take whatever the server has
+    editSession.current = newEditSession();
+    queryClient.invalidateQueries({ queryKey: ["scene", sceneId] });
+  };
 
   const handleNotesChange = useCallback(
     (newNotes: string) => {
@@ -126,12 +198,20 @@ export default function WritingEditor() {
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleSave]);
+
+  // Cancel pending saves only when leaving the page. This used to sit in the
+  // effect above, which re-runs on every keystroke (handleSave depends on the
+  // text), so each keystroke cancelled the autosave timer and autosave never
+  // fired: only Save and Cmd+S saved.
+  useEffect(
+    () => () => {
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
       if (notesTimer.current) clearTimeout(notesTimer.current);
-    };
-  }, [handleSave]);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!dirty) return;
@@ -155,6 +235,7 @@ export default function WritingEditor() {
   }, [blocker]);
 
   if (!scene) return null;
+  const locked = !!scene.lock_level;
 
   const statusLabel = {
     outline: "Outline",
@@ -179,13 +260,19 @@ export default function WritingEditor() {
           <span className="px-2 py-0.5 rounded text-xs bg-tc-hover text-tc-tertiary">
             {statusLabel[sceneStatus]}
           </span>
+          {locked && (
+            <span className="flex items-center gap-1 text-xs text-tc-warning">
+              <Lock size={12} />
+              {scene.lock_level === "scene" ? "Locked" : `${scene.lock_level} locked`}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-4 text-sm text-tc-muted">
           {saving && <span className="text-tc-accent">Saving...</span>}
           <span>{wordCount.toLocaleString()} words</span>
           <button
             onClick={handleSave}
-            disabled={!dirty && !saving}
+            disabled={locked || (!dirty && !saving)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
               dirty
                 ? "bg-tc-accent hover:bg-tc-accent-hover text-tc-primary"
@@ -195,6 +282,13 @@ export default function WritingEditor() {
           >
             <Save size={14} />
             Save
+          </button>
+          <button
+            onClick={() => setShowHistory(true)}
+            className="p-1.5 text-tc-muted hover:text-tc-secondary rounded transition-colors"
+            title="History"
+          >
+            <History size={18} />
           </button>
           <button
             onClick={() => navigator.clipboard.writeText(content)}
@@ -217,17 +311,66 @@ export default function WritingEditor() {
 
       <div className="flex flex-1 overflow-hidden">
         <main className="flex-1 overflow-y-auto p-6 max-w-3xl mx-auto w-full">
-          <Editor
-            content={content}
-            onChange={handleChange}
-            placeholder="Begin your scene..."
-            images={editorImages}
-            workId={workId}
-            onImageUploaded={() => queryClient.invalidateQueries({ queryKey: ["images", workId] })}
-            spellcheckEnabled={globalSpellcheck}
-            customDictionary={customDictionary}
-          />
+          {conflict !== null && (
+            <div className="mb-4 flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg bg-tc-error-subtle border border-tc-error/40 text-xs">
+              <span className="text-tc-error flex-1 min-w-0">
+                This scene was changed somewhere else (now revision {conflict}). Autosave has
+                stopped so nothing is overwritten; your text is still here.
+              </span>
+              <button onClick={() => setShowHistory(true)} className="px-2.5 py-1 rounded bg-tc-hover hover:bg-tc-active text-tc-secondary">
+                Compare
+              </button>
+              <button onClick={saveMineOverIt} className="px-2.5 py-1 rounded bg-tc-accent hover:bg-tc-accent-hover text-tc-primary" title="The other version stays in the history">
+                Save mine over it
+              </button>
+              <button onClick={discardMine} className="px-2.5 py-1 rounded text-tc-error hover:bg-tc-hover">
+                Discard mine
+              </button>
+            </div>
+          )}
+          {saveError && (
+            <div className="mb-4 px-3 py-2 rounded-lg bg-tc-error-subtle border border-tc-error/40 text-xs text-tc-error">
+              {saveError}
+            </div>
+          )}
+          {locked && !dirty ? (
+            <div className="prose prose-invert prose-sm max-w-none px-4 py-3 md:px-6 md:py-4 text-tc-secondary">
+              <p className="not-prose mb-4 text-xs text-tc-warning">
+                {scene.lock_level === "scene"
+                  ? "This scene is locked. Unlock it from the chapter page to edit."
+                  : `This scene's ${scene.lock_level} is locked. Unlock the ${scene.lock_level} to edit.`}
+              </p>
+              <Markdown>{content}</Markdown>
+            </div>
+          ) : (
+            <Editor
+              content={content}
+              onChange={handleChange}
+              placeholder="Begin your scene..."
+              images={editorImages}
+              workId={workId}
+              onImageUploaded={() => queryClient.invalidateQueries({ queryKey: ["images", workId] })}
+              spellcheckEnabled={globalSpellcheck}
+              customDictionary={customDictionary}
+            />
+          )}
         </main>
+        {showHistory && (
+          <RevisionHistory
+            kind="scene"
+            id={scene.id}
+            title={scene.title || "Untitled Scene"}
+            lockLevel={scene.lock_level}
+            onClose={() => setShowHistory(false)}
+            onRestored={() => {
+              // A restore replaces the text; reload it unless there are edits here.
+              if (!dirty) {
+                baseRevision.current = null;
+                queryClient.invalidateQueries({ queryKey: ["scene", sceneId] });
+              }
+            }}
+          />
+        )}
 
         {showNotes && (
           <aside className="w-80 border-l border-tc-default bg-tc-base flex flex-col shrink-0">

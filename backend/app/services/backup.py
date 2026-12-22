@@ -39,7 +39,7 @@ from app import paths
 from app.config import settings
 from app.db.engine import ALEMBIC_INI, engine
 from app.db.engine import BACKEND_DIR as _ENGINE_BACKEND_DIR
-from app.services import portable
+from app.services import portable, revisions
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +361,8 @@ async def _restore_v2(zf: zipfile.ZipFile) -> Summary:
                     manifest.get("alembic_revision"), await conn.run_sync(_current_revision)
                 )
                 await portable.replace_rows(conn, decoded, summary, _can_decrypt)
+                # Archives made before revision history have none to load.
+                await revisions.ensure_baselines(conn)
                 # Install the files *before* committing, so a failure here rolls
                 # the database back too. The old order committed first and then
                 # renamed the uploads directory, which overlayfs (a directory
@@ -479,6 +481,7 @@ async def import_backup_archive(
                     manifest.get("alembic_revision"), await conn.run_sync(_current_revision)
                 )
                 await portable.merge_rows(conn, decoded, summary, owner_id)
+                await revisions.ensure_baselines(conn)
                 if dry_run:
                     summary.files_written = len(planned)
                     await trans.rollback()

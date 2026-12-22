@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ from app.services.auth import (
     set_password,
     verify_password,
 )
+from app.services.revisions import DEFAULT_RETENTION
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -60,6 +61,9 @@ class UserResponse(BaseModel):
     is_admin: bool
     # "password", "microsoft", "google", "external", or None (not signed in yet).
     auth_provider: str | None = None
+    # Revisions kept per scene and section: None = default (50), 0 = unlimited.
+    revision_retention: int | None = None
+    revision_retention_default: int = 50
 
     class Config:
         from_attributes = True
@@ -69,6 +73,14 @@ class UserUpdate(BaseModel):
     display_name: str | None = None
     bio: str | None = None
     avatar_url: str | None = None
+    # Sending null restores the default; omitting it leaves the setting alone.
+    revision_retention: int | None = None
+
+    @field_validator("revision_retention")
+    @classmethod
+    def _retention(cls, value: int | None) -> int | None:
+        from app.services.revisions import validate_retention
+        return validate_retention(value)
 
 
 class PasswordChangeRequest(BaseModel):
@@ -321,6 +333,9 @@ async def update_me(
         user.bio = data.bio
     if data.avatar_url is not None:
         user.avatar_url = data.avatar_url
+    if "revision_retention" in data.model_fields_set:
+        user.revision_retention = data.revision_retention
+        logger.info("Account %s keeps %s revision(s)", user.id, data.revision_retention)
     await db.commit()
     await db.refresh(user)
     return _user_response(user)
@@ -371,4 +386,6 @@ def _user_response(user: User) -> dict:
         "avatar_url": user.avatar_url,
         "bio": user.bio,
         "is_admin": user.is_admin,
+        "revision_retention": user.revision_retention,
+        "revision_retention_default": DEFAULT_RETENTION,
     }

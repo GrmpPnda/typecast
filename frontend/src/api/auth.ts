@@ -10,6 +10,9 @@ export interface UserProfile {
   is_admin: boolean;
   /** "password", "microsoft", "google", "external", or null (not signed in yet). */
   auth_provider?: string | null;
+  /** Revisions kept per scene and section: null = the default, 0 = unlimited. */
+  revision_retention?: number | null;
+  revision_retention_default?: number;
 }
 
 /** A way to sign in with another account, offered on the sign-in page. */
@@ -88,6 +91,7 @@ export async function updateMe(updates: {
   display_name?: string;
   bio?: string;
   avatar_url?: string;
+  revision_retention?: number | null;
 }): Promise<UserProfile> {
   const { data } = await client.put<UserProfile>("/auth/me", updates);
   return data;

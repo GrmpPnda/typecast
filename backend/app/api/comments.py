@@ -6,11 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_current_user
 from app.db.engine import get_db
 from app.models.comment import Comment
 from app.models.scene import Scene
+from app.models.user import User
 from app.repositories.sqlalchemy_repo import SQLAlchemyRepository
 from app.schemas.comment import CommentCreate, CommentResponse, CommentUpdate
+from app.services import revisions
 
 router = APIRouter()
 
@@ -154,6 +157,7 @@ async def resolve_all_comments(
 async def apply_comment_suggestion(
     comment_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     result = await db.execute(select(Comment).where(Comment.id == comment_id))
     comment = result.scalar_one_or_none()
@@ -166,6 +170,7 @@ async def apply_comment_suggestion(
     scene = result.scalar_one_or_none()
     if scene is None:
         raise HTTPException(status_code=404, detail="Scene not found")
+    await revisions.ensure_scene_unlocked(db, scene.id, "apply suggestions to")
 
     if scene.checkpoint is None:
         scene.checkpoint = scene.content
@@ -182,18 +187,24 @@ async def apply_comment_suggestion(
             detail="Anchor text no longer found in scene content",
         )
 
-    scene.content = content[:idx] + comment.suggestion + content[idx + anchor_len:]
-    scene.word_count = len(scene.content.split()) if scene.content else 0
+    saved = await revisions.save_content(
+        db, scene, content[:idx] + comment.suggestion + content[idx + anchor_len:],
+        actor_id=user.id, source="comment_apply", reason="Applied a comment's suggestion",
+    )
     comment.resolved = True
     await db.commit()
     await db.refresh(scene)
-    return {"scene_id": str(scene.id), "content": scene.content, "checkpoint": scene.checkpoint}
+    return {
+        "scene_id": str(scene.id), "content": scene.content, "checkpoint": scene.checkpoint,
+        "content_revision": saved.revision,
+    }
 
 
 @router.post("/scenes/{scene_id}/revert", status_code=200)
 async def revert_scene(
     scene_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     result = await db.execute(select(Scene).where(Scene.id == scene_id))
     scene = result.scalar_one_or_none()
@@ -202,9 +213,13 @@ async def revert_scene(
     if scene.checkpoint is None:
         raise HTTPException(status_code=400, detail="No checkpoint to revert to")
 
-    scene.content = scene.checkpoint
+    # Reverting is a change like any other: it gets its own revision, so the
+    # text being thrown away stays in the history.
+    saved = await revisions.save_content(
+        db, scene, scene.checkpoint, actor_id=user.id, source="comment_revert",
+        reason="Reverted to the text before AI changes",
+    )
     scene.checkpoint = None
-    scene.word_count = len(scene.content.split()) if scene.content else 0
 
     from sqlalchemy import update as sql_update
     await db.execute(
@@ -217,7 +232,9 @@ async def revert_scene(
 
     await db.commit()
     await db.refresh(scene)
-    return {"scene_id": str(scene.id), "content": scene.content}
+    return {
+        "scene_id": str(scene.id), "content": scene.content, "content_revision": saved.revision,
+    }
 
 
 @router.post("/scenes/{scene_id}/checkpoint/clear", status_code=200)
@@ -239,11 +256,17 @@ async def clear_checkpoint(
 async def rewrite_scene_from_comments(
     scene_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     result = await db.execute(select(Scene).where(Scene.id == scene_id))
     scene = result.scalar_one_or_none()
     if scene is None:
         raise HTTPException(status_code=404, detail="Scene not found")
+    # Check before spending an AI call, and remember which text the AI saw: if
+    # the author edits the scene while it works, the rewrite is refused rather
+    # than overwriting those edits.
+    await revisions.ensure_scene_unlocked(db, scene_id, "rewrite")
+    seen_revision = scene.content_revision
 
     result = await db.execute(
         select(Comment)
@@ -314,8 +337,10 @@ async def rewrite_scene_from_comments(
     if scene.checkpoint is None:
         scene.checkpoint = scene.content
 
-    scene.content = rewritten
-    scene.word_count = len(rewritten.split())
+    saved = await revisions.save_content(
+        db, scene, rewritten, actor_id=user.id, source="comment_rewrite",
+        expected_revision=seen_revision, reason="Rewritten by AI from open comments",
+    )
 
     from sqlalchemy import update as sql_update
     await db.execute(
@@ -327,4 +352,7 @@ async def rewrite_scene_from_comments(
 
     await db.commit()
     await db.refresh(scene)
-    return {"scene_id": str(scene.id), "content": scene.content, "checkpoint": scene.checkpoint}
+    return {
+        "scene_id": str(scene.id), "content": scene.content, "checkpoint": scene.checkpoint,
+        "content_revision": saved.revision,
+    }

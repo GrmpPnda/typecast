@@ -43,6 +43,9 @@ class ChapterResponse(BaseModel):
     synopsis: str | None
     notes: str
     show_title: bool
+    locked_at: datetime | None = None
+    # "chapter" or "work" when this chapter cannot be changed, else None.
+    lock_level: str | None = None
     created_at: datetime
     updated_at: datetime
 

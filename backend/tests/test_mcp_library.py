@@ -329,7 +329,10 @@ async def test_scene_text_is_returned_byte_for_byte(mcp_client, books):
 
 async def _set_scene(session_factory, scene_id, text):
     async with session_factory() as db:
-        (await db.get(Scene, scene_id)).content = text
+        # Scene text changes only through the revision service.
+        from app.services.revisions import save_content
+
+        await save_content(db, await db.get(Scene, scene_id), text, actor_id=None, source="editor")
         await db.commit()
 
 

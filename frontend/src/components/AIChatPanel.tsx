@@ -592,6 +592,10 @@ export default function AIChatPanel({ workId, chapterId, sceneId, onClose }: AIC
 
   const revertMutation = useMutation({
     mutationFn: revertScene,
+    onError: (err: unknown) => {
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      alert(detail || "Revert failed.");
+    },
     onSuccess: (_data, sceneId) => {
       invalidateAll();
       setMessages((prev) =>

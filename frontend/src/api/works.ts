@@ -28,3 +28,15 @@ export async function updateWork(
 export async function deleteWork(id: string): Promise<void> {
   await client.delete(`/works/${id}`);
 }
+
+/** Lock against changes. Only the author can lock or unlock, from the app. */
+export async function lockWork(id: string): Promise<Work> {
+  const { data } = await client.post<Work>(`/works/${id}/lock`);
+  return data;
+}
+
+/** Clear this work's own lock. Locks above it still apply. */
+export async function unlockWork(id: string): Promise<Work> {
+  const { data } = await client.delete<Work>(`/works/${id}/lock`);
+  return data;
+}

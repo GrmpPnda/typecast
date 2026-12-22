@@ -33,3 +33,15 @@ export async function splitScene(id: string): Promise<Scene[]> {
 export async function deleteScene(id: string): Promise<void> {
   await client.delete(`/scenes/${id}`);
 }
+
+/** Lock against changes. Only the author can lock or unlock, from the app. */
+export async function lockScene(id: string): Promise<Scene> {
+  const { data } = await client.post<Scene>(`/scenes/${id}/lock`);
+  return data;
+}
+
+/** Clear this scene's own lock. Locks above it still apply. */
+export async function unlockScene(id: string): Promise<Scene> {
+  const { data } = await client.delete<Scene>(`/scenes/${id}/lock`);
+  return data;
+}

@@ -26,6 +26,8 @@ The codex holds characters, locations, items, and lore. Entries feed the AI assi
 - Scene management with insert, split, and reorder
 - Inline spellcheck via Hunspell dictionary with codex-aware custom words
 - Inline comments anchored to text spans with AI-powered review
+- Revision history for every scene and front/back matter section: compare any two revisions word by word, pin the ones that matter, and restore an old one without losing anything. Each account chooses how many to keep (default 50), and a work can override it
+- Locks on a scene, a chapter, or a whole work, so nothing in it changes by accident until you unlock it. The built-in AI assistant and AI integrations cannot change locked text or unlock it. See [docs/scene-history.md](docs/scene-history.md)
 
 ### AI Assistant
 
@@ -365,8 +367,11 @@ cd frontend && npm run lint
 # Lint backend
 cd backend && .venv/bin/python -m ruff check app/
 
-# Run backend tests (657 tests)
+# Run backend tests (1,007 tests)
 cd backend && .venv/bin/python -m pytest
+
+# Check the revision diff (correctness and speed)
+cd frontend && npm run test:diff
 ```
 
 Dependencies are pinned in `backend/requirements.lock`, which CI, the container images, and the commands above all install, so everything runs the versions the tests ran against. To take upgrades, run `backend/scripts/lock-deps.sh`: it resolves fresh versions in a clean Linux container and replaces the lock only if the full suite passes.

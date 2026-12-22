@@ -16,6 +16,7 @@ from app.models.codex_association import CodexAssociation
 from app.models.scene import Scene
 from app.models.series import Series
 from app.models.work import Work
+from app.services import revisions
 
 logger = logging.getLogger(__name__)
 
@@ -563,6 +564,8 @@ def _classify_title(title: str | None) -> str:
 
 async def _create_chapter(db: AsyncSession, inp: dict) -> dict:
     work_id = uuid.UUID(inp["work_id"])
+    if await revisions.work_lock_level(db, work_id):
+        return {"error": "This work is locked. The author must unlock it in Typecast first."}
     result = await db.execute(
         select(Chapter).where(Chapter.work_id == work_id)
     )
@@ -610,6 +613,8 @@ async def _create_chapter(db: AsyncSession, inp: dict) -> dict:
         content=content,
         word_count=word_count,
     )
+    scene._revision_source = "ai_chat"
+    scene._revision_actor = _owner_id()
     db.add(scene)
     await db.commit()
     await db.refresh(chapter)
@@ -631,12 +636,28 @@ async def _write_scene(db: AsyncSession, inp: dict) -> dict:
     if not scene:
         return {"error": "Scene not found"}
 
+    lock = await revisions.scene_lock_level(db, scene.id)
+    if lock:
+        return {
+            "error": f"This scene's {lock} is locked. The author must unlock it in Typecast "
+            "before it can be changed."
+        }
+
     had_content = bool(scene.content and scene.content.strip())
     if had_content and scene.checkpoint is None:
         scene.checkpoint = scene.content
 
-    scene.content = inp["content"]
-    scene.word_count = len(inp["content"].split()) if inp["content"] else 0
+    try:
+        await revisions.save_content(
+            db, scene, inp["content"], actor_id=_owner_id(), source="ai_chat",
+            reason="Written by the AI assistant",
+        )
+    except revisions.ContentLockedError as exc:
+        await db.rollback()
+        return {"error": str(exc)}
+    except revisions.RevisionConflictError:
+        await db.rollback()
+        return {"error": "The scene changed while this was being written. Read it again and retry."}
     await db.commit()
     resp: dict[str, Any] = {
         "scene_id": str(scene.id),

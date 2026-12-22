@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import JSON, Date, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Date, DateTime, Enum, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import BaseModel
@@ -48,6 +48,15 @@ class Work(BaseModel):
     title_page_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     default_profile_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    # Revisions kept per scene and section in this work. None: the owner's
+    # account setting. 0: unlimited.
+    revision_retention: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Set while the author has locked the whole work (every chapter, scene, and
+    # section) against changes. Only the owner can set or clear it, in the app.
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
 
     series = relationship("Series", back_populates="works")

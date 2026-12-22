@@ -1,7 +1,9 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link } from "react-router-dom";
-import { ArrowLeft, Save, BookOpenCheck } from "lucide-react";
+import { ArrowLeft, Save, BookOpenCheck, History, Lock } from "lucide-react";
 import { getSection, updateSection } from "@/api/sections";
+import { newEditSession, saveRefusal } from "@/api/revisions";
+import RevisionHistory from "@/components/RevisionHistory";
 import { getWork } from "@/api/works";
 import { listImages } from "@/api/images";
 import { useState, useRef, useCallback, useEffect } from "react";
@@ -16,6 +18,11 @@ export default function SectionView() {
   const [editContent, setEditContent] = useState("");
   const [dirty, setDirty] = useState(false);
   const contentInitialized = useRef(false);
+  const [baseRevision, setBaseRevision] = useState(0);
+  const [conflict, setConflict] = useState<number | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const editSession = useRef(newEditSession());
 
   const { data: work } = useQuery({
     queryKey: ["work", id],
@@ -52,17 +59,35 @@ export default function SectionView() {
   }, [sectionId]);
 
   const saveMutation = useMutation({
-    mutationFn: (content: string) => updateSection(sectionId!, { content }),
+    mutationFn: ({ content, expected }: { content: string; expected: number }) =>
+      updateSection(sectionId!, { content, expected_revision: expected, edit_session: editSession.current }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["section", sectionId] });
+      queryClient.invalidateQueries({ queryKey: ["revisions", "section", sectionId] });
+      setConflict(null);
+      setSaveError(null);
       setDirty(false);
       setEditing(false);
     },
+    onError: (err) => {
+      const refusal = saveRefusal(err);
+      if (refusal?.code === "REVISION_CONFLICT") setConflict(refusal.current);
+      else if (refusal?.code === "CONTENT_LOCKED") {
+        setSaveError("This work was locked. Unlock it to save; your text is still here.");
+        queryClient.invalidateQueries({ queryKey: ["section", sectionId] });
+      } else setSaveError("Save failed. Your text is still here; try again.");
+    },
   });
 
+  const locked = !!section?.lock_level;
+
   const handleEdit = useCallback(() => {
-    if (section) {
+    if (section && !section.lock_level) {
       setEditContent(section.content);
+      setBaseRevision(section.content_revision);
+      editSession.current = newEditSession();
+      setConflict(null);
+      setSaveError(null);
       setDirty(false);
       setEditing(true);
     }
@@ -102,7 +127,14 @@ export default function SectionView() {
           <p className="text-sm text-tc-muted mb-0.5">
             {section.placement === "front_matter" ? "Front Matter" : "Back Matter"}
           </p>
-          <h1 className="text-2xl font-bold">{label}</h1>
+          <h1 className="flex items-center gap-2 text-2xl font-bold">
+            {label}
+            {locked && (
+              <span className="flex items-center gap-1 text-xs font-normal text-tc-warning" title="Unlock the work to edit">
+                <Lock size={12} /> work locked
+              </span>
+            )}
+          </h1>
         </div>
         <div className="flex items-center gap-2">
           <Link
@@ -112,9 +144,16 @@ export default function SectionView() {
           >
             <BookOpenCheck size={16} />
           </Link>
+          <button
+            onClick={() => setShowHistory(true)}
+            className="flex items-center gap-2 px-3 py-2 bg-tc-overlay hover:bg-tc-hover text-tc-tertiary hover:text-tc-secondary rounded-lg text-sm transition-colors"
+            title="History"
+          >
+            <History size={16} />
+          </button>
           {editing && (
             <button
-              onClick={() => saveMutation.mutate(editContent)}
+              onClick={() => saveMutation.mutate({ content: editContent, expected: baseRevision })}
               disabled={!dirty || saveMutation.isPending}
               className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
                 dirty
@@ -132,7 +171,7 @@ export default function SectionView() {
       <div className="relative p-5 bg-tc-overlay/50 rounded-lg border border-tc-subtle/50">
         <div className="flex items-center justify-between mb-3">
           <span className="text-xs text-tc-muted font-medium">Content</span>
-          {!editing && (
+          {!editing && !locked && (
             <button
               onClick={handleEdit}
               className="text-xs text-tc-muted hover:text-tc-secondary transition-colors"
@@ -150,6 +189,28 @@ export default function SectionView() {
           )}
         </div>
 
+        {editing && conflict !== null && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg bg-tc-error-subtle border border-tc-error/40 text-xs">
+            <span className="text-tc-error flex-1 min-w-0">
+              This section was changed somewhere else (now revision {conflict}). Your text is still here.
+            </span>
+            <button onClick={() => setShowHistory(true)} className="px-2.5 py-1 rounded bg-tc-hover hover:bg-tc-active text-tc-secondary">
+              Compare
+            </button>
+            <button
+              onClick={() => {
+                editSession.current = newEditSession();
+                saveMutation.mutate({ content: editContent, expected: conflict });
+              }}
+              className="px-2.5 py-1 rounded bg-tc-accent hover:bg-tc-accent-hover text-tc-primary"
+            >
+              Save mine over it
+            </button>
+          </div>
+        )}
+        {editing && saveError && (
+          <div className="mb-3 px-3 py-2 rounded-lg bg-tc-error-subtle text-xs text-tc-error">{saveError}</div>
+        )}
         {editing ? (
           <Editor
             content={editContent}
@@ -161,17 +222,29 @@ export default function SectionView() {
           />
         ) : (
           <div
-            className="prose prose-invert prose-sm max-w-none text-tc-secondary leading-relaxed cursor-text"
+            className={`prose prose-invert prose-sm max-w-none text-tc-secondary leading-relaxed ${locked ? "" : "cursor-text"}`}
             onClick={handleEdit}
           >
             {section.content ? (
               <Markdown>{section.content}</Markdown>
             ) : (
-              <p className="text-tc-muted italic">No content yet — click to write</p>
+              <p className="text-tc-muted italic">
+                {locked ? "No content" : "No content yet — click to write"}
+              </p>
             )}
           </div>
         )}
       </div>
+      {showHistory && (
+        <RevisionHistory
+          kind="section"
+          id={section.id}
+          title={label}
+          lockLevel={section.lock_level}
+          onClose={() => setShowHistory(false)}
+          onRestored={() => queryClient.invalidateQueries({ queryKey: ["section", sectionId] })}
+        />
+      )}
     </div>
   );
 }

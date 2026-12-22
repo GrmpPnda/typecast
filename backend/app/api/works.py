@@ -12,6 +12,7 @@ from app.models.user import User
 from app.models.work import Work
 from app.repositories.sqlalchemy_repo import SQLAlchemyRepository
 from app.schemas.work import WorkCreate, WorkResponse, WorkUpdate
+from app.services import revisions
 
 router = APIRouter()
 
@@ -68,8 +69,46 @@ async def update_work(
 
 @router.delete("/{work_id}", status_code=204)
 async def delete_work(
-    work_id: uuid.UUID, repo: SQLAlchemyRepository[Work] = Depends(get_repo)
+    work_id: uuid.UUID,
+    repo: SQLAlchemyRepository[Work] = Depends(get_repo),
+    db: AsyncSession = Depends(get_db),
 ):
-    deleted = await repo.delete(work_id)
-    if not deleted:
+    if await repo.get_by_id(work_id) is None:
         raise HTTPException(status_code=404, detail="Work not found")
+    # A lock anywhere inside the work protects it from deletion too.
+    await revisions.ensure_work_unlocked(db, work_id, "delete", contents=True)
+    await repo.delete(work_id)
+
+
+@router.post("/{work_id}/lock", response_model=WorkResponse)
+async def lock_work(
+    work_id: uuid.UUID,
+    repo: SQLAlchemyRepository[Work] = Depends(get_repo),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lock the work: every chapter, scene, and section in it."""
+    work = await repo.get_by_id(work_id)
+    if work is None:
+        raise HTTPException(status_code=404, detail="Work not found")
+    revisions.set_locked(work, user.id, True)
+    await db.commit()
+    await db.refresh(work)
+    return work
+
+
+@router.delete("/{work_id}/lock", response_model=WorkResponse)
+async def unlock_work(
+    work_id: uuid.UUID,
+    repo: SQLAlchemyRepository[Work] = Depends(get_repo),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Clear the work's lock. Chapter and scene locks inside it still apply."""
+    work = await repo.get_by_id(work_id)
+    if work is None:
+        raise HTTPException(status_code=404, detail="Work not found")
+    revisions.set_locked(work, user.id, False)
+    await db.commit()
+    await db.refresh(work)
+    return work

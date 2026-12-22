@@ -1,7 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Save, Trash2 } from "lucide-react";
-import { getWork, updateWork, deleteWork } from "@/api/works";
+import { getWork, updateWork, deleteWork, lockWork } from "@/api/works";
+import { useAuth } from "@/auth";
 import { listProfiles } from "@/api/profiles";
 import { listSeries } from "@/api/series";
 import { useState, useEffect, useCallback } from "react";
@@ -85,11 +86,31 @@ export default function WorkSettings() {
     queryFn: listSeries,
   });
 
+  const { user } = useAuth();
+  const accountRetention = user?.revision_retention ?? null;
+  const accountRetentionLabel =
+    accountRetention === null
+      ? `${user?.revision_retention_default ?? 50}`
+      : accountRetention === 0
+        ? "all"
+        : `${accountRetention}`;
+
   const saveMutation = useMutation({
     mutationFn: (payload: UpdateWork) => updateWork(id!, payload),
-    onSuccess: (updated: Work) => {
+    onSuccess: async (updated: Work) => {
+      const before = work?.status;
       queryClient.setQueryData(["work", id], updated);
       setDirty(false);
+      // D20: finishing a work offers a lock; it is never applied on its own.
+      const finished = updated.status === "complete" || updated.status === "published";
+      if (finished && before !== updated.status && !updated.locked_at) {
+        if (confirm(`"${updated.title}" is now ${updated.status}. Lock it so nothing in it changes by accident? You can unlock it from the work page.`)) {
+          const locked = await lockWork(id!);
+          queryClient.setQueryData(["work", id], locked);
+          queryClient.invalidateQueries({ queryKey: ["chapters", { workId: id }] });
+          queryClient.invalidateQueries({ queryKey: ["scenes"] });
+        }
+      }
     },
   });
 
@@ -119,6 +140,7 @@ export default function WorkSettings() {
         notes: work.notes,
         ai_instructions: work.ai_instructions,
         default_profile_id: work.default_profile_id,
+        revision_retention: work.revision_retention ?? null,
         series_id: work.series_id,
         sort_order: work.sort_order,
       });
@@ -392,6 +414,48 @@ export default function WorkSettings() {
               </option>
             ))}
           </select>
+        </section>
+
+        <section className="bg-tc-overlay/50 border border-tc-subtle rounded-lg p-6">
+          <h2 className="text-lg font-semibold mb-4">Revision history</h2>
+          <p className="text-xs text-tc-muted mb-3">
+            How many revisions to keep for each scene and section in this work. Pinned revisions
+            are always kept. Lowering it deletes nothing now; each scene drops its oldest
+            revisions the next time it is saved.
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              value={
+                form.revision_retention === null || form.revision_retention === undefined
+                  ? "account"
+                  : form.revision_retention === 0
+                    ? "all"
+                    : "count"
+              }
+              onChange={(e) => {
+                const v = e.target.value;
+                update({
+                  revision_retention:
+                    v === "account" ? null : v === "all" ? 0 : (work.revision_retention || 50),
+                });
+              }}
+              className="min-w-0 bg-tc-hover border border-tc-strong rounded px-3 py-2 text-sm focus:border-tc-accent focus:outline-none"
+            >
+              <option value="account">Use my account setting ({accountRetentionLabel})</option>
+              <option value="count">A number for this work</option>
+              <option value="all">Keep every revision</option>
+            </select>
+            {typeof form.revision_retention === "number" && form.revision_retention > 0 && (
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={form.revision_retention}
+                onChange={(e) => update({ revision_retention: Number(e.target.value) })}
+                className="w-24 bg-tc-hover border border-tc-strong rounded px-3 py-2 text-sm focus:border-tc-accent focus:outline-none"
+              />
+            )}
+          </div>
         </section>
 
         <section className="bg-tc-overlay/50 border border-tc-subtle rounded-lg p-6">

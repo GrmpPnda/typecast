@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, String, Text
+from sqlalchemy import Boolean, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import BaseModel
@@ -17,6 +17,9 @@ class User(BaseModel):
     bio: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Revisions kept per scene and section. None: the default (50). 0: unlimited.
+    # A work can override it (Work.revision_retention).
+    revision_retention: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Identity at the single sign-on provider, set on first SSO sign-in. For
     # Microsoft Entra ID this is the object ID (oid), which unlike the email or
     # UPN never changes. NULL for password accounts and for SSO accounts an

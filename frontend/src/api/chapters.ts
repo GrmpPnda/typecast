@@ -38,3 +38,15 @@ export async function reorderChapters(
   });
   return data;
 }
+
+/** Lock against changes. Only the author can lock or unlock, from the app. */
+export async function lockChapter(id: string): Promise<Chapter> {
+  const { data } = await client.post<Chapter>(`/chapters/${id}/lock`);
+  return data;
+}
+
+/** Clear this chapter's own lock. Locks above it still apply. */
+export async function unlockChapter(id: string): Promise<Chapter> {
+  const { data } = await client.delete<Chapter>(`/chapters/${id}/lock`);
+  return data;
+}

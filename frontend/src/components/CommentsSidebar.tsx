@@ -110,6 +110,10 @@ export default function CommentsSidebar({
   }, [pendingComment]);
 
   const [applyError, setApplyError] = useState<string | null>(null);
+  // The server's own explanation (locked, changed, anchor gone), not axios's.
+  const reason = (err: unknown, fallback: string) =>
+    (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+    (err instanceof Error ? err.message : fallback);
 
   const applyMutation = useMutation({
     mutationFn: applyComment,
@@ -118,7 +122,7 @@ export default function CommentsSidebar({
       invalidateAll();
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Failed to apply suggestion";
+      const msg = reason(err, "Failed to apply suggestion");
       setApplyError(msg);
       setTimeout(() => setApplyError(null), 4000);
     },
@@ -128,6 +132,10 @@ export default function CommentsSidebar({
     mutationFn: revertScene,
     onSuccess: () => {
       invalidateAll();
+    },
+    onError: (err: unknown) => {
+      setApplyError(reason(err, "Revert failed"));
+      setTimeout(() => setApplyError(null), 4000);
     },
   });
 
@@ -144,7 +152,7 @@ export default function CommentsSidebar({
       invalidateAll();
     },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : "Rewrite failed";
+      const msg = reason(err, "Rewrite failed");
       setApplyError(msg);
       setTimeout(() => setApplyError(null), 4000);
     },
@@ -275,8 +283,9 @@ export default function CommentsSidebar({
                 <div className="flex items-center gap-1">
                   <button
                     onClick={() => revertMutation.mutate(s.id)}
-                    className="flex items-center gap-1 px-2 py-1 text-[10px] text-tc-secondary-accent hover:text-tc-secondary-accent bg-tc-secondary-subtle hover:bg-tc-secondary-subtle rounded transition-colors"
-                    title="Revert to checkpoint"
+                    disabled={!!s.lock_level}
+                    className="flex items-center gap-1 px-2 py-1 text-[10px] text-tc-secondary-accent hover:text-tc-secondary-accent bg-tc-secondary-subtle hover:bg-tc-secondary-subtle rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={s.lock_level ? `Unlock the ${s.lock_level} to revert` : "Revert to checkpoint"}
                   >
                     <Undo2 size={10} /> Revert
                   </button>
@@ -314,7 +323,8 @@ export default function CommentsSidebar({
                     {sceneComments.length > 1 && (
                       <button
                         onClick={() => rewriteMutation.mutate(scene.id)}
-                        disabled={rewriteMutation.isPending}
+                        disabled={rewriteMutation.isPending || !!scene.lock_level}
+                        title={scene.lock_level ? `Unlock the ${scene.lock_level} to rewrite` : undefined}
                         className="flex items-center gap-1 text-[10px] text-tc-accent hover:text-tc-accent bg-tc-accent-subtle hover:bg-tc-accent-subtle px-1.5 py-0.5 rounded transition-colors disabled:opacity-50"
                       >
                         <Sparkles size={10} />
@@ -348,6 +358,7 @@ export default function CommentsSidebar({
                       onResolve={() => resolveMutation.mutate(comment.id)}
                       onDelete={() => deleteMutation.mutate(comment.id)}
                       onApply={comment.suggestion ? () => applyMutation.mutate(comment.id) : undefined}
+                      applyBlockedBy={scene.lock_level}
                     />
                   ))}
                 </div>
@@ -430,10 +441,12 @@ const CommentCard = forwardRef<
     onResolve: () => void;
     onDelete: () => void;
     onApply?: () => void;
+    /** Set when the scene is locked: Apply is shown disabled. */
+    applyBlockedBy?: string | null;
     resolved?: boolean;
   }
 >(function CommentCard(
-  { comment, isActive, onClick, onDoubleClick, onResolve, onDelete, onApply, resolved },
+  { comment, isActive, onClick, onDoubleClick, onResolve, onDelete, onApply, applyBlockedBy, resolved },
   ref
 ) {
   return (
@@ -472,8 +485,9 @@ const CommentCard = forwardRef<
                 e.stopPropagation();
                 onApply();
               }}
-              className="flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-tc-accent hover:text-tc-accent bg-tc-accent-subtle hover:bg-tc-accent-subtle rounded transition-colors"
-              title="Apply suggestion"
+              disabled={!!applyBlockedBy}
+              className="flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-tc-accent hover:text-tc-accent bg-tc-accent-subtle hover:bg-tc-accent-subtle rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              title={applyBlockedBy ? `Unlock the ${applyBlockedBy} to apply` : "Apply suggestion"}
             >
               <Sparkles size={10} /> Apply
             </button>

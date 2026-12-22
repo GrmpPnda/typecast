@@ -19,6 +19,7 @@ import {
   Palette,
   Cloud,
   KeyRound,
+  History,
   Shield,
   UserPlus,
   Plug,
@@ -48,7 +49,7 @@ import {
   backupToDrive,
   restoreFromDrive,
 } from "@/api/gdrive";
-import { changeMyPassword } from "@/api/auth";
+import { changeMyPassword, updateMe } from "@/api/auth";
 import {
   listUsers,
   createUser,
@@ -1798,6 +1799,7 @@ export default function Settings() {
       </>)}
 
       <AccountSection />
+      <RevisionHistorySection />
       <IntegrationsSection />
       <UsersSection />
       <ThemeSection />
@@ -1951,6 +1953,89 @@ function apiError(err: unknown, fallback: string): string {
 }
 
 const PROVIDER_NAMES: Record<string, string> = { microsoft: "Microsoft", google: "Google" };
+
+/**
+ * How many revisions to keep per scene and section. A work can override it in
+ * its own settings. Pinned revisions are always kept.
+ */
+function RevisionHistorySection() {
+  const { user, refreshUser } = useAuth();
+  const fallback = user?.revision_retention_default ?? 50;
+  const current = user?.revision_retention ?? null;
+  const [mode, setMode] = useState<"default" | "count" | "all">(
+    current === null ? "default" : current === 0 ? "all" : "count"
+  );
+  const [count, setCount] = useState(current && current > 0 ? current : fallback);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const mutation = useMutation({
+    mutationFn: (value: number | null) => updateMe({ revision_retention: value }),
+    onSuccess: async () => {
+      setError(null);
+      setSaved(true);
+      await refreshUser();
+    },
+    onError: (err) => setError(apiError(err, "Could not save the setting.")),
+  });
+
+  const value = mode === "default" ? null : mode === "all" ? 0 : count;
+  const valid = mode !== "count" || (Number.isInteger(count) && count >= 1 && count <= 1000);
+  const lowering =
+    value !== null && value !== 0 && (current === null ? fallback : current === 0 ? Infinity : current) > value;
+
+  return (
+    <section className="mb-10">
+      <div className="flex items-center gap-2 mb-4">
+        <History size={18} className="text-tc-muted" />
+        <h2 className="text-lg font-semibold">Revision history</h2>
+      </div>
+      <div className="bg-tc-overlay/50 border border-tc-subtle rounded-lg p-6 space-y-3">
+        <p className="text-xs text-tc-muted">
+          Every change to a scene or section is kept as a revision you can compare and restore
+          from its History. Choose how many to keep for each one; a work can set its own number
+          in its settings. Pinned revisions are always kept.
+        </p>
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <select
+            value={mode}
+            onChange={(e) => { setMode(e.target.value as typeof mode); setSaved(false); }}
+            className="min-w-0 px-3 py-2 bg-tc-hover border border-tc-strong rounded-lg text-sm"
+          >
+            <option value="default">Default ({fallback} per scene)</option>
+            <option value="count">A number I choose</option>
+            <option value="all">Keep every revision</option>
+          </select>
+          {mode === "count" && (
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              value={count}
+              onChange={(e) => { setCount(Number(e.target.value)); setSaved(false); }}
+              className="w-24 px-3 py-2 bg-tc-hover border border-tc-strong rounded-lg text-sm"
+            />
+          )}
+          <button
+            onClick={() => mutation.mutate(value)}
+            disabled={!valid || mutation.isPending || value === current}
+            className="px-3 py-2 rounded-lg bg-tc-accent hover:bg-tc-accent-hover text-tc-primary text-sm disabled:opacity-40"
+          >
+            {mutation.isPending ? "Saving…" : "Save"}
+          </button>
+          {saved && <span className="text-xs text-tc-success">Saved</span>}
+        </div>
+        {lowering && (
+          <p className="text-xs text-tc-warning">
+            Lowering the number does not delete anything now. Each scene drops its oldest unpinned
+            revisions the next time it is saved.
+          </p>
+        )}
+        {error && <p className="text-xs text-tc-error">{error}</p>}
+      </div>
+    </section>
+  );
+}
 
 function AccountSection() {
   const { user, authMode } = useAuth();

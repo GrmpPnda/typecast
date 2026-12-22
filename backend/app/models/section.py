@@ -53,5 +53,13 @@ class Section(BaseModel):
     include_in_toc: Mapped[bool] = mapped_column(Boolean, default=False)
     include_page_numbers: Mapped[bool] = mapped_column(Boolean, default=False)
     start_recto: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Latest revision of `content`; see Scene.content_revision. Sections have
+    # no lock of their own: they lock with their work.
+    content_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
 
     work = relationship("Work", back_populates="sections")
+    revisions = relationship(
+        "SectionRevision", cascade="all, delete-orphan", passive_deletes=True, lazy="raise"
+    )

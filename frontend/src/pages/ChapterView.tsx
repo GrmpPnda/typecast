@@ -22,9 +22,22 @@ import {
   Volume2,
   Square,
   ClipboardCopy,
+  History,
+  Lock,
+  LockOpen,
 } from "lucide-react";
-import { getChapter, updateChapter } from "@/api/chapters";
-import { listScenes, createScene, updateScene, deleteScene, splitScene } from "@/api/scenes";
+import { getChapter, updateChapter, lockChapter, unlockChapter } from "@/api/chapters";
+import {
+  listScenes,
+  createScene,
+  updateScene,
+  deleteScene,
+  splitScene,
+  lockScene,
+  unlockScene,
+} from "@/api/scenes";
+import { newEditSession, saveRefusal } from "@/api/revisions";
+import RevisionHistory from "@/components/RevisionHistory";
 import { getWork, updateWork } from "@/api/works";
 import { useState, useRef, useCallback, useEffect } from "react";
 import Markdown from "react-markdown";
@@ -183,6 +196,14 @@ function SceneCard({
   const [editing, setEditing] = useState(false);
   const [editContent, setEditContent] = useState(scene.content);
   const [dirty, setDirty] = useState(false);
+  // The revision the open editor started from; saves are refused if the scene
+  // has moved on since, so another tab or the AI cannot be silently overwritten.
+  const [baseRevision, setBaseRevision] = useState(scene.content_revision);
+  const [conflict, setConflict] = useState<number | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const editSession = useRef(newEditSession());
+  const locked = !!scene.lock_level;
   const [showMenu, setShowMenu] = useState(false);
   const [showSplitBanner, setShowSplitBanner] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -426,17 +447,45 @@ function SceneCard({
   };
 
   const saveMutation = useMutation({
-    mutationFn: (content: string) => updateScene(scene.id, { content }),
-    onSuccess: () => {
+    mutationFn: ({ content, expected }: { content: string; expected: number }) =>
+      updateScene(scene.id, {
+        content,
+        expected_revision: expected,
+        edit_session: editSession.current,
+      }),
+    onSuccess: (saved) => {
       queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] });
+      queryClient.invalidateQueries({ queryKey: ["revisions", "scene", scene.id] });
+      setBaseRevision(saved.content_revision);
+      setConflict(null);
+      setSaveError(null);
       setDirty(false);
       setEditing(false);
       setShowSplitBanner(false);
     },
+    onError: (err) => {
+      // The editor keeps the author's text in every case.
+      const refusal = saveRefusal(err);
+      if (refusal?.code === "REVISION_CONFLICT") setConflict(refusal.current);
+      else if (refusal?.code === "CONTENT_LOCKED") {
+        setSaveError(`This ${refusal.level} was locked. Unlock it to save; your text is still here.`);
+        queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] });
+      } else setSaveError("Save failed. Your text is still here; try again.");
+    },
+  });
+
+  const lockMutation = useMutation({
+    mutationFn: (lock: boolean) => (lock ? lockScene(scene.id) : unlockScene(scene.id)),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] }),
   });
 
   const handleEdit = () => {
+    if (locked) return;
     setEditContent(scene.content);
+    setBaseRevision(scene.content_revision);
+    editSession.current = newEditSession();
+    setConflict(null);
+    setSaveError(null);
     setDirty(false);
     setShowSplitBanner(false);
     setEditing(true);
@@ -446,6 +495,8 @@ function SceneCard({
     if (dirty && !confirm("Discard unsaved changes?")) return;
     setEditing(false);
     setDirty(false);
+    setConflict(null);
+    setSaveError(null);
     setShowSplitBanner(false);
   };
 
@@ -453,7 +504,15 @@ function SceneCard({
     if (hasSceneBreak(editContent)) {
       setShowSplitBanner(true);
     }
-    saveMutation.mutate(editContent);
+    saveMutation.mutate({ content: editContent, expected: baseRevision });
+  };
+
+  const discardMine = () => {
+    if (!confirm("Discard your edits and load the latest text?")) return;
+    setConflict(null);
+    setEditing(false);
+    setDirty(false);
+    queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] });
   };
 
   const handleChange = (newContent: string) => {
@@ -470,6 +529,51 @@ function SceneCard({
       data-scene-id={scene.id}
       className="scene-block relative p-3 md:p-5 bg-tc-overlay/50 rounded-lg border border-tc-subtle/50 group"
     >
+      {editing && conflict !== null && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg bg-tc-error-subtle border border-tc-error/40 text-xs">
+          <span className="text-tc-error flex-1 min-w-0">
+            This scene was changed somewhere else (now revision {conflict}) after you started
+            editing. Your text is still here.
+          </span>
+          <button
+            onClick={() => setShowHistory(true)}
+            className="px-2.5 py-1 rounded bg-tc-hover hover:bg-tc-active text-tc-secondary"
+          >
+            Compare
+          </button>
+          <button
+            onClick={() => {
+              // A new session, so the version being replaced keeps its own revision.
+              editSession.current = newEditSession();
+              saveMutation.mutate({ content: editContent, expected: conflict });
+            }}
+            className="px-2.5 py-1 rounded bg-tc-accent hover:bg-tc-accent-hover text-tc-primary"
+            title="The other version stays in the history"
+          >
+            Save mine over it
+          </button>
+          <button
+            onClick={discardMine}
+            className="px-2.5 py-1 rounded text-tc-error hover:bg-tc-hover"
+          >
+            Discard mine
+          </button>
+        </div>
+      )}
+      {editing && saveError && (
+        <div className="mb-3 px-3 py-2 rounded-lg bg-tc-error-subtle border border-tc-error/40 text-xs text-tc-error">
+          {saveError}
+        </div>
+      )}
+      {showHistory && (
+        <RevisionHistory
+          kind="scene"
+          id={scene.id}
+          title={scene.title || label || `Scene ${index + 1}`}
+          lockLevel={scene.lock_level}
+          onClose={() => setShowHistory(false)}
+        />
+      )}
       {showSplitBanner && (
         <div className="mb-3 flex items-center gap-2 px-3 py-2 rounded-lg bg-tc-secondary-subtle border border-tc-secondary/30 text-xs">
           <Scissors size={13} className="text-tc-secondary-accent flex-shrink-0" />
@@ -492,8 +596,21 @@ function SceneCard({
       )}
 
       <div className="flex items-center justify-between mb-3">
-        <span className="text-xs text-tc-muted font-medium">
+        <span className="flex items-center gap-1.5 text-xs text-tc-muted font-medium">
           {scene.title || label || `Scene ${index + 1}`}
+          {locked && (
+            <span
+              className="flex items-center gap-1 text-tc-warning"
+              title={
+                scene.lock_level === "scene"
+                  ? "This scene is locked"
+                  : `Locked by its ${scene.lock_level}`
+              }
+            >
+              <Lock size={11} />
+              {scene.lock_level === "scene" ? "Locked" : `${scene.lock_level} locked`}
+            </span>
+          )}
         </span>
         <div className="flex items-center gap-1">
           {editing ? (
@@ -520,13 +637,15 @@ function SceneCard({
             </>
           ) : (
             <>
-              <button
-                onClick={handleEdit}
-                className="p-1.5 text-tc-muted hover:text-tc-secondary opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:p-2 rounded transition-all"
-                title="Edit inline"
-              >
-                <PenLine size={14} />
-              </button>
+              {!locked && (
+                <button
+                  onClick={handleEdit}
+                  className="p-1.5 text-tc-muted hover:text-tc-secondary opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:p-2 rounded transition-all"
+                  title="Edit inline"
+                >
+                  <PenLine size={14} />
+                </button>
+              )}
               <button
                 // Keep the selection: by default pressing a button clears it.
                 onMouseDown={(e) => e.preventDefault()}
@@ -623,7 +742,7 @@ function SceneCard({
                   )}
                 </button>
               )}
-              {!hideMenu && (
+              {(
                 <div className="relative" ref={menuRef}>
                   <button
                     onClick={() => setShowMenu(!showMenu)}
@@ -638,9 +757,38 @@ function SceneCard({
                         className="flex items-center gap-2 px-3 py-2 text-sm text-tc-secondary hover:bg-tc-hover transition-colors"
                       >
                         <Maximize2 size={13} />
-                        Edit full screen
+                        {locked ? "Read full screen" : "Edit full screen"}
                       </Link>
-                      {hasSceneBreak(scene.content) && (
+                      <button
+                        onClick={() => { setShowMenu(false); setShowHistory(true); }}
+                        className="flex items-center gap-2 px-3 py-2 text-sm text-tc-secondary hover:bg-tc-hover transition-colors w-full text-left"
+                      >
+                        <History size={13} />
+                        History
+                      </button>
+                      {scene.lock_level === "scene" ? (
+                        <button
+                          onClick={() => { setShowMenu(false); lockMutation.mutate(false); }}
+                          className="flex items-center gap-2 px-3 py-2 text-sm text-tc-secondary hover:bg-tc-hover transition-colors w-full text-left"
+                        >
+                          <LockOpen size={13} />
+                          Unlock scene
+                        </button>
+                      ) : scene.lock_level ? (
+                        <div className="flex items-center gap-2 px-3 py-2 text-xs text-tc-muted">
+                          <Lock size={13} />
+                          Unlock the {scene.lock_level} to edit
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => { setShowMenu(false); lockMutation.mutate(true); }}
+                          className="flex items-center gap-2 px-3 py-2 text-sm text-tc-secondary hover:bg-tc-hover transition-colors w-full text-left"
+                        >
+                          <Lock size={13} />
+                          Lock scene
+                        </button>
+                      )}
+                      {!locked && !hideMenu && hasSceneBreak(scene.content) && (
                         <button
                           onClick={() => { setShowMenu(false); onSplit(); }}
                           className="flex items-center gap-2 px-3 py-2 text-sm text-tc-secondary-accent hover:bg-tc-hover transition-colors w-full text-left"
@@ -662,18 +810,20 @@ function SceneCard({
                           Accept AI changes
                         </button>
                       )}
-                      <button
-                        onClick={() => {
-                          setShowMenu(false);
-                          if (confirm(`Delete "${scene.title || "this scene"}"?`)) {
-                            onDelete();
-                          }
-                        }}
-                        className="flex items-center gap-2 px-3 py-2 text-sm text-tc-error hover:bg-tc-hover transition-colors w-full text-left"
-                      >
-                        <Trash2 size={13} />
-                        Delete scene
-                      </button>
+                      {!locked && !hideMenu && (
+                        <button
+                          onClick={() => {
+                            setShowMenu(false);
+                            if (confirm(`Delete "${scene.title || "this scene"}"?`)) {
+                              onDelete();
+                            }
+                          }}
+                          className="flex items-center gap-2 px-3 py-2 text-sm text-tc-error hover:bg-tc-hover transition-colors w-full text-left"
+                        >
+                          <Trash2 size={13} />
+                          Delete scene
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -790,6 +940,8 @@ function SceneCard({
           >
             {scene.content ? (
               <Markdown components={collapsedComponents}>{scene.content}</Markdown>
+            ) : locked ? (
+              <p className="text-tc-muted italic">Empty scene</p>
             ) : (
               <p className="text-tc-muted italic cursor-text" onClick={handleEdit}>
                 Empty scene — click to write
@@ -927,6 +1079,15 @@ export default function ChapterView() {
     },
   });
 
+  const chapterLockMutation = useMutation({
+    mutationFn: (lock: boolean) => (lock ? lockChapter(chapterId!) : unlockChapter(chapterId!)),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["chapter", chapterId] });
+      queryClient.invalidateQueries({ queryKey: ["chapters"] });
+      queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] });
+    },
+  });
+
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -1019,8 +1180,16 @@ export default function ChapterView() {
   const globalSpellcheck = config.find((c) => c.key === "spellcheck_enabled")?.value !== "false";
   const pollyEnabled = config.find((c) => c.key === "polly_enabled")?.value === "true";
 
+  // Locks can change in another tab after this page drew its buttons.
+  const alertRefusal = (err: unknown) => {
+    const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+    alert(detail || "That change could not be made.");
+    queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] });
+  };
+
   const createSceneMutation = useMutation({
     mutationFn: createScene,
+    onError: alertRefusal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] });
     },
@@ -1028,6 +1197,7 @@ export default function ChapterView() {
 
   const splitSceneMutation = useMutation({
     mutationFn: splitScene,
+    onError: alertRefusal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] });
     },
@@ -1035,6 +1205,7 @@ export default function ChapterView() {
 
   const deleteSceneMutation = useMutation({
     mutationFn: deleteScene,
+    onError: alertRefusal,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["scenes", { chapterId }] });
     },
@@ -1184,6 +1355,33 @@ export default function ChapterView() {
             >
               {chapter.show_title ? <Eye size={16} /> : <EyeOff size={16} />}
             </button>
+            {chapter.lock_level === "work" ? (
+              <span className="p-1 text-tc-warning" title="The whole work is locked; unlock it from the work page">
+                <Lock size={16} />
+              </span>
+            ) : (
+              <button
+                onClick={() => {
+                  const lock = chapter.lock_level !== "chapter";
+                  if (
+                    lock ||
+                    confirm("Unlock this chapter? Its scenes can be changed again (scenes locked on their own stay locked).")
+                  ) {
+                    chapterLockMutation.mutate(lock);
+                  }
+                }}
+                className={`p-1 rounded transition-colors ${
+                  chapter.lock_level ? "text-tc-warning hover:text-tc-warning" : "text-tc-muted hover:text-tc-secondary"
+                }`}
+                title={
+                  chapter.lock_level
+                    ? "Chapter locked: its scenes cannot be changed. Click to unlock"
+                    : "Lock this chapter against changes"
+                }
+              >
+                {chapter.lock_level ? <Lock size={16} /> : <LockOpen size={16} />}
+              </button>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -1250,7 +1448,7 @@ export default function ChapterView() {
           <div className="grid grid-cols-[minmax(0,1fr)] gap-0">
             {scenes.map((scene, index) => (
               <div key={scene.id}>
-                {!isMatter && index === 0 && scenes.length > 1 && (
+                {!isMatter && !chapter.lock_level && index === 0 && scenes.length > 1 && (
                   <InsertSceneButton
                     onClick={() => handleInsertScene(scene.sort_order)}
                     disabled={createSceneMutation.isPending}
@@ -1275,7 +1473,7 @@ export default function ChapterView() {
                   recentSelection={getRecentSelection}
                   pollyEnabled={pollyEnabled}
                 />
-                {!isMatter && (
+                {!isMatter && !chapter.lock_level && (
                   <InsertSceneButton
                     onClick={() => handleInsertScene(scene.sort_order + 1)}
                     disabled={createSceneMutation.isPending}
@@ -1285,7 +1483,7 @@ export default function ChapterView() {
             ))}
           </div>
 
-          {scenes.length === 0 && !isMatter && (
+          {scenes.length === 0 && !isMatter && !chapter.lock_level && (
             <div className="text-center py-12 text-tc-muted">
               <PenLine size={40} className="mx-auto mb-3 opacity-50" />
               <p className="mb-4">No scenes yet. Add one to start writing.</p>

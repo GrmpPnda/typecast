@@ -654,3 +654,60 @@ def test_decoded_archive_rows_carry_numbers_not_text():
     profile = decode_rows(rows, LoadSummary(mode="import"))["profiles"][0]
     assert (profile["page_width"], profile["page_height"]) == (8.5, 11.0)
     assert all(not isinstance(v, str) for k, v in profile.items() if k.startswith("page_"))
+
+
+async def test_revision_history_travels_with_an_import(
+    engine, session_factory, test_user, target_engine, tmp_path, monkeypatch
+):
+    """Revisions are manuscript data (scene-history R9): exported, imported with
+    their numbers, and owned by the importer like everything else."""
+    from app.models.revision import SceneRevision
+    from app.services import revisions
+
+    source_uploads = _use_install(monkeypatch, engine, tmp_path / "source")
+    await _seed_source(session_factory, test_user, source_uploads)
+    async with session_factory() as session:
+        scene = (await session.execute(select(Scene))).scalar_one()
+        await revisions.save_content(
+            session, scene, scene.content + "\n\nMore.", actor_id=test_user.id, source="ai_chat"
+        )
+        await session.commit()
+        source_rows = sorted(
+            (r.revision, r.content)
+            for r in (await session.execute(select(SceneRevision))).scalars()
+        )
+    content, _ = await backup_service.build_backup_archive()
+    assert "data/scene_revisions.json" in zipfile.ZipFile(io.BytesIO(content)).namelist()
+
+    target_sessions = async_sessionmaker(target_engine, expire_on_commit=False)
+    admin = User(
+        id=uuid.uuid4(), email="admin@azure.example", username="admin",
+        display_name="Admin", hashed_password=hash_password("x" * 12), is_admin=True,
+    )
+    await _add(target_sessions, admin)
+    _use_install(monkeypatch, target_engine, tmp_path / "target")
+    await backup_service.import_backup_archive(content, admin.id)
+
+    async with target_sessions() as session:
+        rows = (await session.execute(select(SceneRevision))).scalars().all()
+        scene = (await session.execute(select(Scene))).scalar_one()
+    assert sorted((r.revision, r.content) for r in rows) == source_rows
+    assert scene.content_revision == 2
+    assert {r.actor_user_id for r in rows if r.actor_user_id} == {admin.id}
+
+
+async def test_an_archive_without_history_gets_baselines(
+    engine, session_factory, test_user, tmp_path, monkeypatch
+):
+    """Archives made before revision history restore with a baseline per text."""
+    from app.models.revision import SceneRevision
+
+    uploads = _use_install(monkeypatch, engine, tmp_path / "source")
+    await _seed_source(session_factory, test_user, uploads)
+    content, _ = await backup_service.build_backup_archive()
+    old = _rewrite(content, "data/scene_revisions.json", lambda rows: [])
+    await backup_service.restore_backup_archive(old)
+    async with session_factory() as session:
+        scene = (await session.execute(select(Scene))).scalar_one()
+        rows = (await session.execute(select(SceneRevision))).scalars().all()
+    assert [(r.revision, r.source, r.content) for r in rows] == [(1, "baseline", scene.content)]
