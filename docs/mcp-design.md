@@ -767,3 +767,16 @@ Raised by the maintainer before Phase 2 starts. Both are Typecast features in th
 | D20 | Does a lock freeze metadata, and do statuses lock automatically? | Metadata stays editable; statuses offer a lock, never apply one |
 | D21 | Can MCP comment on a locked scene? | Yes; comments do not change the text, and Apply stays blocked until unlocked |
 | D22 | Default retention | 50 per scene per account, per-work override |
+
+### 14.5 Decisions and status (2026-12-22)
+
+The maintainer accepted D15 to D22 as recommended. Revision history and locks are built as their own change on branch `scene-history`, separate from the MCP work. **`docs/scene-history.md` on that branch is now the authoritative requirements document** for R1 to R14; this section stays only as the record of how they arose.
+
+Changes from 14.1 to 14.4 made during implementation, recorded there in full:
+
+- **R3:** autosaves fold only within one open editor (an `edit_session` ID per editor), not per account. Folding per account lost the other tab's text when the author chose "Save mine over it".
+- **R6:** restore is refused on locked text even when the chosen revision matches the current text.
+- **R7:** the MCP tools `list_scene_revisions` and `get_scene_revision`, and a `locked` flag with its level in MCP read results, were left out of `scene-history` to keep it independent of MCP. They belong to the next MCP change, with `manuscript:read` and chunking like `get_scene`.
+- **R13** is enforced by tests: the tool catalog may not contain a lock tool, and `app/mcp_server/` may not refer to lock fields or `set_locked`.
+
+For Phase 2b, `save_content` is the only text-change path and it checks locks inside its own `UPDATE`, so any future MCP write inherits both the revision check and the lock check. Comments anchored with `expected_revision` (14.3) can use `content_revision`, which this change adds.
