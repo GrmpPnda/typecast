@@ -706,3 +706,64 @@ Implemented on branch `mcp-phase1` (`31740e1`); not merged, not deployed. CI pas
   1. The maintainer deploys `mcp-phase1` to pre-prod. No settings change is needed.
   2. ChatGPT extends the relay against the catalog.
   3. Live checks: a demo scene with its instructions and Codex, a made-up ID giving `NOT_FOUND`, and a chunked read.
+
+## 14. Scene revision history and locking (requirements, 2026-12-22)
+
+Raised by the maintainer before Phase 2 starts. Both are Typecast features in their own right, not MCP features, and both are prerequisites for any external write. They replace the Phase 3 items they overlap (section 6.1 revision model, `get_scene_revisions`/`get_scene_revision` in 5.5, `CONTENT_LOCKED` in 6.1).
+
+### 14.1 Revision history
+
+**R1. Every content change is a revision.** Each committed change to a scene's Markdown stores a full snapshot in a `scene_revisions` table: `scene_id`, `revision` (monotonic integer, unique per scene), `content`, `word_count`, `content_hash`, `created_at`, `actor_user_id`, `source` (`editor`, `ai_chat`, `mcp`, `comment_apply`, `restore`, `split`, `import`, `baseline`), `grant_id` (MCP only), `reason` (optional, bounded), `restored_from` (when `source = restore`). `scenes.content_revision` holds the current number. A save that does not change the text creates no revision.
+
+**R2. One choke point.** Every writer goes through one service function that does the conditional update (`WHERE id = :id AND content_revision = :expected`), increments the revision, writes the snapshot, and prunes, in one transaction. Writers found on 2026-12-22: REST scene create and update, split (both halves), comment apply, comment revert, rewrite from comments, AI `create_scene`/`write_scene`, markdown import, and portable import. A test fails if scene content is assigned anywhere else.
+
+**R3. Autosave is coalesced.** The editor autosaves every few seconds; one revision per save would bury useful history. Consecutive `editor` saves by the same account within a quiet window (proposed 10 minutes, D16) update the latest editor revision in place rather than adding one. Any other source always creates a new revision, and so does the first editor save after one. Coalescing never touches a revision that has been restored from or is pinned.
+
+**R4. Baseline.** Existing scenes get revision 1 (`source = baseline`) holding their current text, written by the migration. Every revision then has a snapshot and diffs always have a left side.
+
+**R5. Retention.** A per-account default (proposed 50 revisions per scene) with an optional per-work override, editable in Settings and Work settings. Values: 1 to 1,000, or unlimited. Pruning deletes the oldest unpinned revisions beyond the limit, in the same transaction as the new revision, and never deletes the current revision. Lowering the limit prunes lazily at the next save of each scene, so it cannot delete history in bulk without warning; the Settings UI states this. **Pinned revisions** (author-marked, such as "sent to editor") never count toward the limit and are never pruned (D17).
+
+**R6. Restore never deletes history.** Restoring revision N writes N's text as a new revision with `source = restore` and `restored_from = N`. Nothing is removed or renumbered. Restore is refused on a locked scene (R10) and requires the expected current revision, so a restore against stale state is a conflict, not a silent overwrite.
+
+**R7. Retrieval.**
+
+| Surface | List | Get one | Restore | Diff |
+| --- | --- | --- | --- | --- |
+| REST | `GET /api/scenes/{id}/revisions` (metadata, paginated, newest first) | `GET /api/scenes/{id}/revisions/{n}` (full Markdown) | `POST /api/scenes/{id}/revisions/{n}/restore` with `expected_revision` | client side |
+| UI | History panel on the scene menu | preview of any revision | Restore button with confirm | any two revisions, or a revision against the current text |
+| MCP | `list_scene_revisions` (`manuscript:read`) | `get_scene_revision`, chunked like `get_scene` | **not offered** (D18) | not needed |
+
+**R8. Diff view.** Word-level, inline and side by side, reusing `frontend/src/diff.ts`'s tokenizer. The current LCS table is O(n x m) in memory: a 60,000-word scene against itself is 3.6 billion cells. Replace it with a linear-space algorithm (Myers) before using it on revisions, and keep the existing AI diff highlighting on the same function. Large diffs render progressively or by paragraph.
+
+**R9. Backup and import.** Revisions are manuscript data: included in backup archives and merge imports, with `revision` numbers kept. Pinned flags and retention settings travel with them. A full restore starts a new content epoch (6.4) so a pre-restore `expected_revision` cannot match.
+
+### 14.2 Locking
+
+**R10. Locks at three levels.** `locked_at` and `locked_by` on scenes, chapters, and works. A scene is **effectively locked** if it, its chapter, or its work is locked. Locking and unlocking is a UI action by the owner only, recorded with a timestamp. Front and back matter sections lock with their work (D19).
+
+**R11. What a lock blocks.** On an effectively locked scene: every content writer in R2, revision restore, split, delete, move between chapters, and comment Apply/Rewrite. Chapter and work locks also block adding, deleting, and reordering scenes or chapters inside them. Metadata that does not touch the text (status, notes, synopsis) stays editable unless D20 says otherwise. Comments can still be added, read, and resolved, since they do not change the text; their Apply button is disabled with "Unlock to apply".
+
+**R12. The lock is enforced on the server.** The UI hides editing on locked content, but the guard sits in the R2 service function and the structural endpoints, in the same transaction as the write, so a stale tab or an internal AI tool cannot get around it. Refusal is `423 Locked` on REST and `CONTENT_LOCKED` on MCP.
+
+**R13. MCP can never change a locked scene and can never unlock.** No MCP tool sets or clears a lock, and no scope or grant can grant it. Every MCP write checks the effective lock inside its transaction, and Phase 3 approvals cannot override it. Phase 2 comments are allowed on locked scenes (R11) unless the maintainer decides otherwise (D21). MCP read tools report `locked: true` and the lock's level so the assistant can explain why a write will fail.
+
+**R14. Relationship to status.** Locks are separate from `WorkStatus` and `SceneStatus`. Marking a work `complete` or `published`, or a scene `final`, offers to lock it but does not do so automatically (D20).
+
+### 14.3 Revised phase order
+
+1. **Phase 2a: history and locks** (no MCP writes). R1 to R14, the editor's revision tracking and conflict handling from 6.3, and the two read-only MCP tools in R7. Ships to production on its own; it protects the author whether or not MCP writes ever ship.
+2. **Phase 2b: review comments over MCP**, as proposed on 2026-12-21: `review_scene` with a separate `comments:write` permission (new Entra app role plus an author switch per grant), idempotency receipts, strict anchors, stale suggestions refused at Apply. With 2a in place, comments anchor to `expected_revision` rather than the content hash (this supersedes A4/D10).
+3. **Phase 3: prose writes over MCP** (`write_scene`, `apply_comment_suggestion`), using the 2a choke point, never on locked content, with the approval design in D7 still to decide.
+
+### 14.4 Decisions requested
+
+| # | Question | Recommendation |
+| --- | --- | --- |
+| D15 | Are front and back matter sections versioned too? | Yes, through the same table keyed by a polymorphic target, or a twin table; decide in implementation |
+| D16 | Autosave coalescing window | 10 minutes of quiet, per scene and account |
+| D17 | Pinned revisions | Yes; exempt from retention |
+| D18 | Restore through MCP | No; UI and REST only. It is a prose change, so it waits for Phase 3 approvals at the earliest |
+| D19 | Lock granularity | Scene, chapter, work; series later if wanted |
+| D20 | Does a lock freeze metadata, and do statuses lock automatically? | Metadata stays editable; statuses offer a lock, never apply one |
+| D21 | Can MCP comment on a locked scene? | Yes; comments do not change the text, and Apply stays blocked until unlocked |
+| D22 | Default retention | 50 per scene per account, per-work override |
