@@ -215,6 +215,7 @@ async def books(session_factory, library):
         "bob_entry": bob_entry,
         "alice": token(library["subjects"]["alice"]),
         "bob": token(library["subjects"]["bob"], azp=BOB_CLIENT),
+        "owner_id": alice.id,
     }
 
 
@@ -247,6 +248,10 @@ ID_CALLS = [
     ("list_codex_entries", "work_id", "work"),
     ("list_codex_entries", "series_id", "series"),
     ("search_manuscript", "series_id", "series"),
+    ("list_scene_revisions", "scene_id", "s2"),
+    ("get_scene_revision", "scene_id", "s2"),
+    ("list_section_revisions", "section_id", "prologue"),
+    ("get_section_revision", "section_id", "prologue"),
 ]
 
 
@@ -255,6 +260,8 @@ async def test_another_accounts_ids_are_not_found(mcp_client, books, name, param
     args = {param: str(books[key].id)}
     if name == "search_manuscript":
         args["query"] = "Ada"
+    if name.endswith("_revision"):
+        args["revision"] = 1
     got = await tool(mcp_client, books["bob"], name, **args)
     assert got.get("error", {}).get("code") == "NOT_FOUND", got
     assert "Ada Wren counted" not in json.dumps(got) and "Seventeen" not in json.dumps(got)
@@ -667,3 +674,131 @@ async def test_context_finds_entries_named_by_first_name(mcp_client, books, sess
     )
     tobias = next(e for e in got["codex"]["items"] if e["name"] == "Tobias Marsh")
     assert tobias["reason"] == "named 1 time(s) in the scene as 'Tobias'"
+
+
+# --- revision history and locks (docs/scene-history.md, R7 and R13) -----------------------
+
+
+async def _edit(session_factory, model, target_id, text, source="editor"):
+    from app.services.revisions import save_content
+
+    async with session_factory() as db:
+        await save_content(db, await db.get(model, target_id), text, actor_id=None, source=source)
+        await db.commit()
+
+
+async def test_scene_revisions_are_listed_and_read_exactly(mcp_client, books, session_factory):
+    s2 = books["s2"]
+    original = s2.content
+    await _edit(session_factory, Scene, s2.id, "Second draft.\r\n🦊", source="ai_chat")
+    await _edit(session_factory, Scene, s2.id, "Third draft.")
+
+    listing = await tool(mcp_client, books["alice"], "list_scene_revisions", scene_id=str(s2.id))
+    assert listing["current_revision"] == 3 and listing["total"] == 3
+    assert [(i["revision"], i["source"], i["is_current"]) for i in listing["items"]] == [
+        (3, "editor", True), (2, "ai_chat", False), (1, "created", False),
+    ]
+    assert "actor_user_id" not in listing["items"][0]
+
+    first = await tool(
+        mcp_client, books["alice"], "get_scene_revision", scene_id=str(s2.id), revision=1
+    )
+    assert first["content"]["text"] == original  # byte for byte, as created
+    assert first["is_current"] is False and first["current_revision"] == 3
+    second = await tool(
+        mcp_client, books["alice"], "get_scene_revision", scene_id=str(s2.id), revision=2
+    )
+    assert second["content"]["text"] == "Second draft.\r\n🦊"
+
+    current = await tool(mcp_client, books["alice"], "get_scene", scene_id=str(s2.id))
+    assert current["revision"] == 3
+
+
+async def test_revision_listing_pages_back(mcp_client, books, session_factory):
+    for n in range(4):
+        await _edit(session_factory, Scene, books["s3"].id, f"v{n}", source="ai_chat")
+    page = await tool(
+        mcp_client, books["alice"], "list_scene_revisions", scene_id=str(books["s3"].id), limit=2
+    )
+    assert [i["revision"] for i in page["items"]] == [5, 4] and page["next_before"] == 4
+    older = await tool(
+        mcp_client, books["alice"], "list_scene_revisions",
+        scene_id=str(books["s3"].id), limit=2, before=4,
+    )
+    assert [i["revision"] for i in older["items"]] == [3, 2]
+
+
+async def test_a_revision_not_kept_is_not_found(mcp_client, books):
+    got = await tool(
+        mcp_client, books["alice"], "get_scene_revision", scene_id=str(books["s2"].id), revision=99
+    )
+    assert got["error"]["code"] == "NOT_FOUND"
+
+
+async def test_long_revisions_chunk_with_the_hash(mcp_client, books, session_factory):
+    big = '"\\\n🦊 Straße ' * 30_000
+    await _edit(session_factory, Scene, books["s3"].id, big, source="ai_chat")
+    await _edit(session_factory, Scene, books["s3"].id, "short now", source="ai_chat")
+    parts, offset, digest = [], 0, None
+    while offset is not None:
+        args = {"scene_id": str(books["s3"].id), "revision": 2, "offset": offset}
+        if digest:
+            args["expected_content_hash"] = digest
+        got = await tool(mcp_client, books["alice"], "get_scene_revision", **args)
+        parts.append(got["content"]["text"])
+        digest = got["content"]["content_hash"]
+        offset = got["content"]["next_offset"]
+    assert "".join(parts) == big and len(parts) > 1
+    missing_hash = await tool(
+        mcp_client, books["alice"], "get_scene_revision",
+        scene_id=str(books["s3"].id), revision=2, offset=10,
+    )
+    assert missing_hash["error"]["code"] == "INVALID_ARGUMENT"
+
+
+async def test_section_revisions(mcp_client, books, session_factory):
+    prologue = books["prologue"]
+    await _edit(session_factory, Section, prologue.id, "A new prologue.")
+    listing = await tool(
+        mcp_client, books["alice"], "list_section_revisions", section_id=str(prologue.id)
+    )
+    assert [i["revision"] for i in listing["items"]] == [2, 1]
+    old = await tool(
+        mcp_client, books["alice"], "get_section_revision",
+        section_id=str(prologue.id), revision=1,
+    )
+    assert old["content"]["text"] == prologue.content
+    current = await tool(mcp_client, books["alice"], "get_section", section_id=str(prologue.id))
+    assert current["revision"] == 2
+
+
+async def _set_lock(session_factory, model, target_id, user_id):
+    from app.services.revisions import set_locked
+
+    async with session_factory() as db:
+        set_locked(await db.get(model, target_id), user_id, True)
+        await db.commit()
+
+
+async def test_reads_say_when_text_is_locked(mcp_client, books, session_factory):
+    alice = books["alice"]
+    unlocked = await tool(mcp_client, alice, "get_scene", scene_id=str(books["s2"].id))
+    assert unlocked["locked"] is False and unlocked["lock_level"] is None
+
+    await _set_lock(session_factory, Scene, books["s2"].id, books["owner_id"])
+    scene = await tool(mcp_client, alice, "get_scene", scene_id=str(books["s2"].id))
+    assert scene["locked"] is True and scene["lock_level"] == "scene"
+
+    await _set_lock(session_factory, Chapter, books["c1"].id, books["owner_id"])
+    chapter = await tool(mcp_client, alice, "get_chapter", chapter_id=str(books["c1"].id))
+    assert chapter["locked"] is True and chapter["lock_level"] == "chapter"
+    assert {s["lock_level"] for s in chapter["scenes"]["items"]} <= {"scene", "chapter"}
+    assert all(s["locked"] for s in chapter["scenes"]["items"])
+
+    await _set_lock(session_factory, Work, books["work"].id, books["owner_id"])
+    work = await tool(mcp_client, alice, "get_work", work_id=str(books["work"].id))
+    assert work["locked"] is True and work["lock_level"] == "work"
+    section = await tool(mcp_client, alice, "get_section", section_id=str(books["prologue"].id))
+    assert section["lock_level"] == "work"
+    context = await tool(mcp_client, alice, "get_editorial_context", scene_id=str(books["s3"].id))
+    assert context["target"]["locked"] is True

@@ -2,7 +2,7 @@
 
 Requirements, decisions, and implementation contract for revision history and locking of manuscript text. Raised by the maintainer on 2026-12-22, before any MCP write capability, and built as a separate change from the MCP work (branch `scene-history`). The MCP design (`docs/mcp-design.md`, section 14) depends on this document and does not repeat it.
 
-**Status:** implemented on branch `scene-history`; not merged, not deployed. Schema migration `a7c2e9d14b60`.
+**Status:** live in production since 2026-12-22 (`7e60b3c`, schema migration `a7c2e9d14b60`). The MCP read side (R7, R13) follows on branch `mcp-history`.
 
 ## 1. Purpose
 
@@ -73,11 +73,13 @@ Every other save creates a new revision. *Refinement made during implementation:
 | REST, scenes | `GET /api/scenes/{id}/revisions?limit=&before=` | `GET /api/scenes/{id}/revisions/{n}` | `POST /api/scenes/{id}/revisions/{n}/restore` `{expected_revision}` | `PUT /api/scenes/{id}/revisions/{n}/pin` `{pinned}` | client side |
 | REST, sections | `/api/sections/{id}/revisions...` | same | same | same | client side |
 | UI | History panel from the scene menu, the full-screen editor, and the section page | full text view | Restore button with confirmation | Pin / Unpin | inline or side by side, against the previous revision, the current text, or any revision |
-| MCP | `list_scene_revisions` (`manuscript:read`) | `get_scene_revision`, chunked like `get_scene` | **never** (D18) | no | not needed |
+| MCP | `list_scene_revisions`, `list_section_revisions` (`manuscript:read`) | `get_scene_revision`, `get_section_revision`, chunked like `get_scene` | **never** (D18) | no | not needed |
 
 The list returns `current_revision`, `retention`, `total`, newest-first `items`, and `next_before` for paging. Revision numbers are scoped by the scene or section ID beside them in the path, which `enforce_path_ownership` checks; `revision` is listed in `ownership.NOT_OWNED_PARAMS` for that reason.
 
-The two MCP tools belong to the MCP work and are **not** part of this change. When added, MCP read tools should also report `locked` and the lock level (R13).
+The MCP tools (branch `mcp-history`) read through `app/services/library.py` with the same owner filter as every other MCP read, so another account's scene or section answers `NOT_FOUND`. They omit `actor_user_id`, since every revision belongs to the granting account. A revision that is no longer kept (pruned, or folded into a later autosave) answers `NOT_FOUND`. Reading past the first chunk needs `expected_content_hash`, as for `get_scene`. The tool list is in `docs/mcp-tools-v1.json` (contract version 1, now 17 tools; the additions are backward compatible).
+
+Every MCP read of manuscript text also reports `revision` (the current `content_revision`), `locked`, and `lock_level`: `get_scene`, `get_section`, `get_work`, `get_chapter` (for the chapter and each scene summary), the sections listed by `get_work`, and the target of `get_editorial_context`. The server's instructions tell the client that locked text can be unlocked only by the author, in Typecast.
 
 **R8. Diff.** `frontend/src/diff.ts` implements Myers' O(ND) algorithm in its linear-space form (middle snake, split, recurse) after trimming the common prefix and suffix. Tokens are words, single punctuation marks, and whitespace runs, so the text rebuilds exactly and a changed comma shows as one mark rather than a changed word. The previous LCS table needed (old words x new words) cells, 3.6 billion for a 60,000-word scene against its last revision. A deadline (2 seconds by default) bounds unrelated texts: past it, the remaining span is reported as one deletion and one insertion, which is coarse but correct. `diffRanges` (the AI-edit highlighting) uses the same algorithm.
 
@@ -136,6 +138,7 @@ Verified on a copy of the development database (121 scenes): upgrade gave every 
 | `backend/tests/test_locks.py` (14) | every scene text path refused while locked, with nothing changed; metadata and comments still allowed; unlock; lock checked inside the write statement after the writer loaded the scene; chapter and work locks reaching everything inside; deletion protected by locks inside; moving a locked chapter; statuses never locking; the AI assistant refused; MCP never touching locks |
 | `backend/tests/test_archive.py` (+2) | history exported and imported with numbers and ownership; baselines for archives without history |
 | `backend/tests/test_authorization.py` | the new routes, through the existing route-table probes: another account gets 404, the owner gets through |
+| `backend/tests/test_mcp_library.py` (+10 on `mcp-history`) | the four revision tools: listing, exact text, paging, `NOT_FOUND` for a revision not kept, chunking with the hash, sections, another account's IDs; `locked` and `lock_level` on every read at scene, chapter, and work level. Removing the owner filter from the section lookup fails 2 tests |
 | `frontend/scripts/check-diff.mjs` (`npm run test:diff`) | the diff rebuilds both texts and is minimal on 3,000 random pairs against an exact LCS; 60,000 words with 3 edits in under a second; unrelated texts stop at the deadline |
 
 CI runs `test_revisions.py` and `test_locks.py` against PostgreSQL 16 as well as SQLite, because the save path depends on `UPDATE ... RETURNING` with correlated lock subqueries, and the diff check in the frontend job. Full backend suite: 1,007 tests.
@@ -148,4 +151,4 @@ Checked in a browser against a scratch install: lock badges, the history panel (
 2. **Legacy comment Apply still matches anchors loosely.** It now goes through `save_content`, so it is versioned and lock-checked, but it still uses `_find_anchor`'s fuzzy cascade. Strict anchors for externally created comments are MCP Phase 2b.
 3. **`expected_revision` is optional** on the REST update endpoints (R2). Make it required after a release.
 4. **No frontend component tests.** The diff has a script; the editors were verified in the browser only.
-5. **MCP tools** `list_scene_revisions` and `get_scene_revision`, and `locked` in MCP read results, are for the MCP branch.
+5. **MCP writes** (Phase 2b review comments, Phase 3 prose changes) are not built. They must go through `save_content`, which gives them the revision and lock checks.

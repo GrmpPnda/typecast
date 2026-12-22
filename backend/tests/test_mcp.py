@@ -275,6 +275,10 @@ async def test_tools_list_offers_only_read_only_tools(mcp_client, library):
         "get_codex_entry",
         "list_comments",
         "get_editorial_context",
+        "list_scene_revisions",
+        "get_scene_revision",
+        "list_section_revisions",
+        "get_section_revision",
     }
     for tool in tools.values():
         assert tool["annotations"]["readOnlyHint"] is True

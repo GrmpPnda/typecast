@@ -33,6 +33,7 @@ from app.models.codex import CodexEntry, EntryType
 from app.models.codex_association import CodexAssociation
 from app.models.codex_image import CodexImage
 from app.models.comment import Comment
+from app.models.revision import SceneRevision, SectionRevision
 from app.models.scene import Scene
 from app.models.section import Section
 from app.models.series import Series
@@ -70,6 +71,16 @@ def _value(enum_or_str: Any) -> str | None:
     if enum_or_str is None:
         return None
     return str(getattr(enum_or_str, "value", enum_or_str))
+
+
+def _lock(*stamps_by_level: tuple[str, Any]) -> dict:
+    """{"locked", "lock_level"} from (level, locked_at) pairs, innermost first.
+
+    A locked text cannot be changed by anyone until the author unlocks it in
+    the Typecast app; no MCP tool can unlock it (docs/scene-history.md, R13).
+    """
+    level = next((name for name, at in stamps_by_level if at is not None), None)
+    return {"locked": level is not None, "lock_level": level}
 
 
 def _page(limit: int, offset: int) -> tuple[int, int]:
@@ -192,6 +203,7 @@ async def _owned_work(db: AsyncSession, user_id: uuid.UUID, work_id: uuid.UUID):
                 Work.ai_instructions,
                 Work.updated_at,
                 Work.genre,
+                Work.locked_at,
             ).where(Work.id == work_id, Work.user_id == user_id)
         )
     ).one_or_none()
@@ -240,6 +252,7 @@ async def get_work(
                 Section.title,
                 Section.sort_order,
                 Section.content,
+                Section.content_revision,
             )
             .where(Section.work_id == work.id)
             .order_by(Section.placement, Section.sort_order, Section.id)
@@ -255,6 +268,7 @@ async def get_work(
         "description": work.description,
         "series": {"id": str(series.id), "title": series.title} if series else None,
         "updated_at": work.updated_at,
+        **_lock(("work", work.locked_at)),
         "chapter_count": chapters,
         "sections": [
             {
@@ -265,6 +279,7 @@ async def get_work(
                 "sort_order": s.sort_order,
                 "total_chars": len(s.content or ""),
                 "content_hash": content_hash(s.content),
+                "revision": s.content_revision,
                 "editor_path": f"/work/{work.id}/section/{s.id}",
             }
             for s in sections
@@ -373,6 +388,8 @@ async def _owned_chapter(db: AsyncSession, user_id: uuid.UUID, chapter_id: uuid.
                 Chapter.notes,
                 Chapter.sort_order,
                 Chapter.updated_at,
+                Chapter.locked_at,
+                Work.locked_at.label("work_locked_at"),
             )
             .join(Work, Work.id == Chapter.work_id)
             .where(Chapter.id == chapter_id, Work.user_id == user_id)
@@ -404,6 +421,8 @@ async def get_chapter(
                 Scene.sort_order,
                 Scene.content,
                 Scene.updated_at,
+                Scene.content_revision,
+                Scene.locked_at,
             )
             .where(Scene.chapter_id == chapter.id)
             .order_by(Scene.sort_order, Scene.id)
@@ -421,6 +440,12 @@ async def get_chapter(
             "sort_order": r.sort_order,
             "total_chars": len(r.content or ""),
             "content_hash": content_hash(r.content),
+            "revision": r.content_revision,
+            **_lock(
+                ("scene", r.locked_at),
+                ("chapter", chapter.locked_at),
+                ("work", chapter.work_locked_at),
+            ),
             "updated_at": r.updated_at,
             "editor_path": f"/work/{chapter.work_id}/write/{r.id}",
         }
@@ -435,6 +460,7 @@ async def get_chapter(
         "notes": chapter.notes,
         "sort_order": chapter.sort_order,
         "updated_at": chapter.updated_at,
+        **_lock(("chapter", chapter.locked_at), ("work", chapter.work_locked_at)),
         "scenes": _paged(scenes, total, offset, limit),
         "editor_path": f"/work/{chapter.work_id}/chapter/{chapter.id}",
     }
@@ -454,6 +480,10 @@ async def _owned_scene(db: AsyncSession, user_id: uuid.UUID, scene_id: uuid.UUID
                 Scene.word_count,
                 Scene.sort_order,
                 Scene.updated_at,
+                Scene.content_revision,
+                Scene.locked_at,
+                Chapter.locked_at.label("chapter_locked_at"),
+                Work.locked_at.label("work_locked_at"),
                 Chapter.work_id,
                 Chapter.title.label("chapter_title"),
                 Chapter.number.label("chapter_number"),
@@ -466,6 +496,14 @@ async def _owned_scene(db: AsyncSession, user_id: uuid.UUID, scene_id: uuid.UUID
     if row is None:
         raise not_found("scene")
     return row
+
+
+def _scene_lock(scene) -> dict:
+    return _lock(
+        ("scene", scene.locked_at),
+        ("chapter", scene.chapter_locked_at),
+        ("work", scene.work_locked_at),
+    )
 
 
 async def get_scene(
@@ -492,6 +530,8 @@ async def get_scene(
         "sort_order": scene.sort_order,
         "notes": scene.notes,
         "updated_at": scene.updated_at,
+        "revision": scene.content_revision,
+        **_scene_lock(scene),
         "content": _chunk_dict(chunk),
         "editor_path": f"/work/{scene.work_id}/write/{scene.id}",
     }
@@ -518,6 +558,8 @@ async def get_section(
                 Section.notes,
                 Section.sort_order,
                 Section.updated_at,
+                Section.content_revision,
+                Work.locked_at.label("work_locked_at"),
             )
             .join(Work, Work.id == Section.work_id)
             .where(Section.id == section_id, Work.user_id == user_id)
@@ -535,6 +577,8 @@ async def get_section(
         "notes": row.notes,
         "sort_order": row.sort_order,
         "updated_at": row.updated_at,
+        "revision": row.content_revision,
+        **_lock(("work", row.work_locked_at)),
         "content": _chunk_dict(chunk),
         "editor_path": f"/work/{row.work_id}/section/{row.id}",
     }
@@ -1121,6 +1165,8 @@ async def editorial_context(
             "title": scene.title,
             "status": _value(scene.status),
             "pov_character": scene.pov_character,
+            "revision": scene.content_revision,
+            **_scene_lock(scene),
             "content": _chunk_dict(target_chunk),
             "editor_path": f"/work/{work.id}/write/{scene.id}",
         },
@@ -1328,3 +1374,132 @@ async def editorial_context(
         "snapshot": "Each source was read separately; no cross-query snapshot is claimed.",
     }
     return result
+
+
+# --- revision history (docs/scene-history.md, R7) ---------------------------------------
+
+
+async def _owned_section_row(db: AsyncSession, user_id: uuid.UUID, section_id: uuid.UUID):
+    row = (
+        await db.execute(
+            select(Section.id, Section.work_id, Section.content_revision)
+            .join(Work, Work.id == Section.work_id)
+            .where(Section.id == section_id, Work.user_id == user_id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise not_found("section")
+    return row
+
+
+def _revision_summary(r, current: int) -> dict:
+    return {
+        "revision": r.revision,
+        "source": r.source,
+        "reason": r.reason,
+        "restored_from": r.restored_from,
+        "pinned": r.pinned,
+        "word_count": r.word_count,
+        "content_hash": r.content_hash,
+        "created_at": r.created_at,
+        "updated_at": r.updated_at,
+        "is_current": r.revision == current,
+    }
+
+
+async def _list_revisions(
+    db: AsyncSession, model, fk_col, target_id, current: int, *, limit: int, before: int | None
+) -> dict:
+    limit, _ = _page(limit, 0)
+    stmt = (
+        select(
+            model.revision, model.source, model.reason, model.restored_from, model.pinned,
+            model.word_count, model.content_hash, model.created_at, model.updated_at,
+        )
+        .where(fk_col == target_id)
+        .order_by(model.revision.desc())
+        .limit(limit + 1)
+    )
+    if before is not None:
+        stmt = stmt.where(model.revision < before)
+    rows = (await db.execute(stmt)).all()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    total = (
+        await db.execute(select(func.count()).select_from(model).where(fk_col == target_id))
+    ).scalar_one()
+    return {
+        "current_revision": current,
+        "total": total,
+        "items": [_revision_summary(r, current) for r in rows],
+        "next_before": rows[-1].revision if more and rows else None,
+        "note": (
+            "Saved versions, newest first. Read one with its revision number. Editor "
+            "autosaves fold into one revision, so numbers can skip."
+        ),
+    }
+
+
+async def _get_revision(
+    db: AsyncSession, model, fk_col, target_id, current: int, revision: int,
+    *, offset: int, max_chars: int, expected_hash: str | None,
+) -> dict:
+    row = (
+        await db.execute(
+            select(model).where(fk_col == target_id, model.revision == revision)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        # Not kept (pruned, or folded into a later autosave) or never existed.
+        raise not_found("revision")
+    return {
+        **_revision_summary(row, current),
+        "current_revision": current,
+        "content": _chunk_dict(chunk_text(row.content, offset, max_chars, expected_hash)),
+    }
+
+
+async def list_scene_revisions(
+    db: AsyncSession, user_id: uuid.UUID, scene_id: uuid.UUID, *, limit: int, before: int | None
+) -> dict:
+    scene = await _owned_scene(db, user_id, scene_id)
+    result = await _list_revisions(
+        db, SceneRevision, SceneRevision.scene_id, scene.id, scene.content_revision,
+        limit=limit, before=before,
+    )
+    return {"scene_id": str(scene.id), **result}
+
+
+async def get_scene_revision(
+    db: AsyncSession, user_id: uuid.UUID, scene_id: uuid.UUID, revision: int,
+    *, offset: int, max_chars: int, expected_hash: str | None,
+) -> dict:
+    scene = await _owned_scene(db, user_id, scene_id)
+    result = await _get_revision(
+        db, SceneRevision, SceneRevision.scene_id, scene.id, scene.content_revision, revision,
+        offset=offset, max_chars=max_chars, expected_hash=expected_hash,
+    )
+    return {"scene_id": str(scene.id), **result}
+
+
+async def list_section_revisions(
+    db: AsyncSession, user_id: uuid.UUID, section_id: uuid.UUID, *, limit: int, before: int | None
+) -> dict:
+    section = await _owned_section_row(db, user_id, section_id)
+    result = await _list_revisions(
+        db, SectionRevision, SectionRevision.section_id, section.id, section.content_revision,
+        limit=limit, before=before,
+    )
+    return {"section_id": str(section.id), **result}
+
+
+async def get_section_revision(
+    db: AsyncSession, user_id: uuid.UUID, section_id: uuid.UUID, revision: int,
+    *, offset: int, max_chars: int, expected_hash: str | None,
+) -> dict:
+    section = await _owned_section_row(db, user_id, section_id)
+    result = await _get_revision(
+        db, SectionRevision, SectionRevision.section_id, section.id, section.content_revision,
+        revision, offset=offset, max_chars=max_chars, expected_hash=expected_hash,
+    )
+    return {"section_id": str(section.id), **result}

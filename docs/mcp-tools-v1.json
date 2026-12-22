@@ -216,6 +216,57 @@
         "idempotentHint": true,
         "readOnlyHint": true
       },
+      "description": "One saved version of a scene: its exact Markdown, chunked like get_scene.\nNOT_FOUND when that revision is no longer kept.",
+      "inputSchema": {
+        "properties": {
+          "expected_content_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "content_hash from the first chunk",
+            "title": "Expected Content Hash"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "revision": {
+            "description": "from list_*_revisions",
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "scene_id": {
+            "format": "uuid",
+            "title": "Scene Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_id",
+          "revision"
+        ],
+        "title": "get_scene_revisionArguments",
+        "type": "object"
+      },
+      "name": "get_scene_revision"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
       "description": "A front or back matter section's exact Markdown (prologue, epilogue, appendix,\nand so on), chunked like get_scene.",
       "inputSchema": {
         "properties": {
@@ -253,6 +304,57 @@
         "type": "object"
       },
       "name": "get_section"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "One saved version of a section: its exact Markdown, chunked like get_section.",
+      "inputSchema": {
+        "properties": {
+          "expected_content_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "content_hash from the first chunk",
+            "title": "Expected Content Hash"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Unicode code points",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "revision": {
+            "description": "from list_*_revisions",
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "section_id": {
+            "format": "uuid",
+            "title": "Section Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id",
+          "revision"
+        ],
+        "title": "get_section_revisionArguments",
+        "type": "object"
+      },
+      "name": "get_section_revision"
     },
     {
       "annotations": {
@@ -485,6 +587,94 @@
         "type": "object"
       },
       "name": "list_comments"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "A scene's saved versions, newest first: number, source (editor, ai_chat,\nrestore, ...), word count, content hash, and whether it is current or pinned.\nRead-only: restoring a revision is done by the author in Typecast.",
+      "inputSchema": {
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "page back from this revision",
+            "title": "Before"
+          },
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "scene_id": {
+            "format": "uuid",
+            "title": "Scene Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_id"
+        ],
+        "title": "list_scene_revisionsArguments",
+        "type": "object"
+      },
+      "name": "list_scene_revisions"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": true
+      },
+      "description": "A front or back matter section's saved versions, newest first, like\nlist_scene_revisions.",
+      "inputSchema": {
+        "properties": {
+          "before": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "page back from this revision",
+            "title": "Before"
+          },
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "section_id": {
+            "format": "uuid",
+            "title": "Section Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "section_id"
+        ],
+        "title": "list_section_revisionsArguments",
+        "type": "object"
+      },
+      "name": "list_section_revisions"
     },
     {
       "annotations": {
