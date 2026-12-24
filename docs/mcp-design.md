@@ -921,3 +921,34 @@ Consequences:
 - **Idempotency is required, not optional.** The key must be unique per intended change, and the server treats a repeated key with a different payload as `IDEMPOTENCY_CONFLICT`. Because ChatGPT's own retries are unverified, `expected_revision` remains the backstop: a duplicate whole-scene write with a fresh key fails on the stale revision. A duplicate `create_scene` with a fresh key would create a second scene, so `create_*` needs a key and a short-window duplicate check (same chapter, same content hash, within 10 minutes) as well.
 - **The 100 KiB cap stands.**
 - No ChatGPT-side blocker for Phase 2b. Database mutation, transactional idempotency, and revision protection are validated in Phase 2b itself.
+
+### 15.12 Phase 2b status (2026-12-24)
+
+D24, D27 (for Phase 2b), and D28 accepted. Built on branch `mcp-review` (`a84d89e`); not merged, not deployed.
+
+- **Tool `add_comments`**, contract version 1 (additive). Annotations are `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`. Arguments:
+  - `scene_id`;
+  - `expected_revision`, from `get_scene`'s `revision`;
+  - `idempotency_key`: 8 to 100 of `A-Z a-z 0-9 . _ : -`, new for each batch;
+  - `comments[1..50]`, each with `anchor_text` (≤ 2,048), `content` (≤ 8,192), optional `suggestion` (≤ 8,192), and optional `anchor_from`/`anchor_to` (code points, given together). Extra fields are refused, including `author`.
+- **Result:** `scene_id`, `revision`, `count`, `comments[{id, anchor_from, anchor_to}]`, `editor_path`, `replayed`.
+- **Errors:**
+  - `FORBIDDEN`: the token lacks `Typecast.Review`, or the author has not switched comments on for the grant;
+  - `REVISION_CONFLICT`, with `current_revision`;
+  - `ANCHOR_NOT_FOUND` or `ANCHOR_AMBIGUOUS`, with `comment_index` (and `occurrences` for ambiguous);
+  - `INVALID_ARGUMENT`;
+  - `IDEMPOTENCY_CONFLICT`;
+  - `RATE_LIMITED`, with `retry_after_seconds`. The write budget is 30 an hour and 300 a day, on top of the read budget;
+  - `NOT_FOUND`.
+- **Grant switch:** `PATCH /api/integrations/{grant_id}` with `{comments_write}`, from Settings → AI integrations ("Can add review comments"). A revoked and re-added grant starts read-only.
+- **Apply in Typecast** is strict for these comments: the stored span when the scene is unchanged, otherwise an exact unique match, otherwise refused. The comments panel shows the grant's label as the author and flags a comment written on an older revision.
+- `list_comments` items gain `source` and `anchor_revision`.
+- **Tests:** 18 in `tests/test_mcp_review.py`, run on SQLite and PostgreSQL. Suite: 1,039.
+
+**Rollout, each Azure change approved separately by the maintainer:**
+
+1. Pre-prod Entra: add app role `Typecast.Review` to "Typecast API (pre-prod)" and assign it to the pre-prod relay's service principal.
+2. Deploy to pre-prod from `mcp-review`, which runs migration `c5d8e2f71a94`.
+3. The maintainer switches comments on for the pre-prod grant.
+4. ChatGPT adds `add_comments` to the pre-prod relay, and live acceptance runs on demo data: a batch, an ambiguous anchor, a stale revision, a key replayed and then reused with a different batch, a locked scene, Apply in Typecast, and switching comments off again.
+5. Merge, then repeat steps 1 and 3 on production.
