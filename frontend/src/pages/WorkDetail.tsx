@@ -944,7 +944,7 @@ export default function WorkDetail() {
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (confirm(`Delete "${ch.title}"?`)) deleteChapterMutation.mutate(ch.id);
+                    if (confirm(`Move "${ch.title}" to the Trash? You can restore it from the Trash.`)) deleteChapterMutation.mutate(ch.id);
                   }}
                   className="text-tc-muted hover:text-tc-error p-0.5"
                 >
@@ -966,7 +966,7 @@ export default function WorkDetail() {
                 </span>
               </div>
               <button
-                onClick={(e) => { e.preventDefault(); deleteSectionMutation.mutate(s.id); }}
+                onClick={(e) => { e.preventDefault(); if (confirm("Move this section to the Trash? You can restore it from the Trash.")) deleteSectionMutation.mutate(s.id); }}
                 className={`text-tc-muted hover:text-tc-error opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all ${work.locked_at ? "hidden" : ""}`}
               >
                 <Trash2 size={14} />
@@ -1064,7 +1064,7 @@ export default function WorkDetail() {
                 </div>
                 <button
                   onClick={() => {
-                    if (confirm(`Delete "${chapter.title || "this chapter"}" and all its scenes?`)) {
+                    if (confirm(`Move "${chapter.title || "this chapter"}" and its scenes to the Trash? You can restore them from the Trash.`)) {
                       deleteChapterMutation.mutate(chapter.id);
                     }
                   }}
@@ -1142,7 +1142,7 @@ export default function WorkDetail() {
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (confirm(`Delete "${ch.title}"?`)) deleteChapterMutation.mutate(ch.id);
+                    if (confirm(`Move "${ch.title}" to the Trash? You can restore it from the Trash.`)) deleteChapterMutation.mutate(ch.id);
                   }}
                   className="text-tc-muted hover:text-tc-error p-0.5"
                 >
@@ -1164,7 +1164,7 @@ export default function WorkDetail() {
                 </span>
               </div>
               <button
-                onClick={(e) => { e.preventDefault(); deleteSectionMutation.mutate(s.id); }}
+                onClick={(e) => { e.preventDefault(); if (confirm("Move this section to the Trash? You can restore it from the Trash.")) deleteSectionMutation.mutate(s.id); }}
                 className={`text-tc-muted hover:text-tc-error opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-all ${work.locked_at ? "hidden" : ""}`}
               >
                 <Trash2 size={14} />

@@ -12,7 +12,7 @@ from app.models.user import User
 from app.models.work import Work
 from app.repositories.sqlalchemy_repo import SQLAlchemyRepository
 from app.schemas.work import WorkCreate, WorkResponse, WorkUpdate
-from app.services import revisions
+from app.services import revisions, trash
 
 router = APIRouter()
 
@@ -72,12 +72,16 @@ async def delete_work(
     work_id: uuid.UUID,
     repo: SQLAlchemyRepository[Work] = Depends(get_repo),
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    if await repo.get_by_id(work_id) is None:
+    """Move the work, with everything in it, to the trash."""
+    work = await repo.get_by_id(work_id)
+    if work is None:
         raise HTTPException(status_code=404, detail="Work not found")
     # A lock anywhere inside the work protects it from deletion too.
     await revisions.ensure_work_unlocked(db, work_id, "delete", contents=True)
-    await repo.delete(work_id)
+    await trash.trash_work(db, work, user.id)
+    await db.commit()
 
 
 @router.post("/{work_id}/lock", response_model=WorkResponse)

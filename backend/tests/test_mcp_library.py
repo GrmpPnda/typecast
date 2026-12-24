@@ -802,3 +802,20 @@ async def test_reads_say_when_text_is_locked(mcp_client, books, session_factory)
     assert section["lock_level"] == "work"
     context = await tool(mcp_client, alice, "get_editorial_context", scene_id=str(books["s3"].id))
     assert context["target"]["locked"] is True
+
+
+async def test_trashed_scenes_are_invisible_to_mcp(mcp_client, books, session_factory):
+    """The trash filter covers MCP reads too: lists, reads, search, and history."""
+    from app.services.trash import trash_scene
+
+    async with session_factory() as db:
+        await trash_scene(db, await db.get(Scene, books["s1"].id), books["owner_id"])
+        await db.commit()
+    alice, s1 = books["alice"], str(books["s1"].id)
+    assert (await tool(mcp_client, alice, "get_scene", scene_id=s1))["error"]["code"] == "NOT_FOUND"
+    history = await tool(mcp_client, alice, "list_scene_revisions", scene_id=s1)
+    assert history["error"]["code"] == "NOT_FOUND"
+    chapter = await tool(mcp_client, alice, "get_chapter", chapter_id=str(books["c1"].id))
+    assert s1 not in [s["id"] for s in chapter["scenes"]["items"]]
+    found = await tool(mcp_client, alice, "search_manuscript", query="counted doors")
+    assert all(m["scene_id"] != s1 for m in found["items"])

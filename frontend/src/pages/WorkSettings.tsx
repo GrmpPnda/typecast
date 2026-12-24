@@ -492,7 +492,7 @@ export default function WorkSettings() {
           </p>
           <button
             onClick={() => {
-              if (confirm("Delete this entire work and all its chapters, scenes, and sections?")) {
+              if (confirm("Move this entire work, with its chapters, scenes, and sections, to the Trash? You can restore it from the Trash.")) {
                 deleteWorkMutation.mutate();
               }
             }}

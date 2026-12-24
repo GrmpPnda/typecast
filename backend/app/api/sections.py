@@ -12,7 +12,7 @@ from app.db.engine import get_db
 from app.models.section import Section, SectionPlacement
 from app.models.user import User
 from app.schemas.section import SectionCreate, SectionResponse, SectionUpdate
-from app.services import revisions
+from app.services import revisions, trash
 
 router = APIRouter()
 logger = logging.getLogger("typecast.sections")
@@ -101,8 +101,13 @@ async def update_section(
 
 
 @router.delete("/sections/{section_id}", status_code=204)
-async def delete_section(section_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+async def delete_section(
+    section_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Move the section to the trash."""
     section = await _load(db, section_id)
     await revisions.ensure_work_unlocked(db, section.work_id, "delete sections from")
-    await db.delete(section)
+    await trash.trash_section(db, section, user.id)
     await db.commit()

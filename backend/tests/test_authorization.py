@@ -210,6 +210,17 @@ async def two_accounts(session_factory):
         (comment,),
     ):
         await _add(session_factory, *batch)
+    # A trash entry of Alice's (nothing stamped with it, so restoring is a no-op).
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.trash import TrashItem
+
+    trashed = TrashItem(
+        id=uuid.uuid4(), user_id=alice.id, kind="section", target_id=uuid.uuid4(),
+        work_id=work.id, title="Old dedication", detail={},
+        deleted_at=datetime.now(UTC), purge_after=datetime.now(UTC) + timedelta(days=30),
+    )
+    await _add(session_factory, trashed)
     ids = {
         "work_id": work.id, "series_id": series.id, "chapter_id": chapter.id,
         "scene_id": scene.id, "comment_id": comment.id, "section_id": section.id,
@@ -217,7 +228,7 @@ async def two_accounts(session_factory):
         "conversation_id": conversation.id, "entry_id": entry.id,
         "image_id": image.id, "codex_image_id": codex_image.id,
         "font_id": font.id, "profile_id": profile.id, "user_id": alice.id,
-        "grant_id": grant.id,
+        "grant_id": grant.id, "trash_id": trashed.id,
     }
     return alice, bob, ids
 

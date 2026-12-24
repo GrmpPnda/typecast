@@ -27,6 +27,7 @@ The codex holds characters, locations, items, and lore. Entries feed the AI assi
 - Inline spellcheck via Hunspell dictionary with codex-aware custom words
 - Inline comments anchored to text spans with AI-powered review
 - Revision history for every scene and front/back matter section: compare any two revisions word by word, pin the ones that matter, and restore an old one without losing anything. Each account chooses how many to keep (default 50), and a work can override it
+- A trash: deleted works, chapters, scenes, and sections stay restorable, with their history, for 30 days (`TYPECAST_TRASH_DAYS`)
 - Locks on a scene, a chapter, or a whole work, so nothing in it changes by accident until you unlock it. The built-in AI assistant and AI integrations cannot change locked text or unlock it. See [docs/scene-history.md](docs/scene-history.md)
 
 ### AI Assistant

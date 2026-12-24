@@ -41,6 +41,7 @@ from app.api import (
     works,
 )
 from app.api import revisions as revisions_api
+from app.api import trash as trash_api
 from app.api.deps import get_current_user, require_admin
 from app.api.ownership import enforce_path_ownership
 from app.db.engine import async_session_factory, init_db
@@ -85,6 +86,12 @@ async def lifespan(app: FastAPI):
 
         sso.validate_config()
     await init_db()
+    # Anything in the trash past its date goes now, not only when someone
+    # opens the trash.
+    from app.services import trash as trash_service
+
+    async with async_session_factory() as session:
+        await trash_service.purge_expired(session)
     logger.info("Database initialized")
     async with AsyncExitStack() as stack:
         server = getattr(app.state, "mcp_server", None)
@@ -183,6 +190,7 @@ def create_app() -> FastAPI:
         (codex.router, "/api/codex", "codex"),
         (sections.router, "/api", "sections"),
         (revisions_api.router, "/api", "revisions"),
+        (trash_api.router, "/api/trash", "trash"),
         (imports.router, "/api", "import"),
         (profiles.router, "/api/profiles", "profiles"),
         (uploads.router, "/api", "uploads"),

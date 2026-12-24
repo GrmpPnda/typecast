@@ -9,6 +9,7 @@ import WritingEditor from "./pages/WritingEditor";
 import CodexList from "./pages/CodexList";
 import CodexEntryPage from "./pages/CodexEntry";
 import Gallery from "./pages/Gallery";
+import Trash from "./pages/Trash";
 import Import from "./pages/Import";
 import ReadingMode from "./pages/ReadingMode";
 import SectionView from "./pages/SectionView";
@@ -45,6 +46,7 @@ export const router = createBrowserRouter([
       { path: "codex", element: <CodexList /> },
       { path: "codex/:id", element: <CodexEntryPage /> },
       { path: "gallery", element: <Gallery /> },
+      { path: "trash", element: <Trash /> },
       { path: "import", element: <Import /> },
       { path: "settings", element: <Settings /> },
       { path: "*", element: <NotFound /> },

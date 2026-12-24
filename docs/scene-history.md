@@ -1,6 +1,6 @@
-# Scene revision history and locking
+# Scene revision history, locking, and trash
 
-Requirements, decisions, and implementation contract for revision history and locking of manuscript text. Raised by the maintainer on 2026-12-22, before any MCP write capability, and built as a separate change from the MCP work (branch `scene-history`). The MCP design (`docs/mcp-design.md`, section 14) depends on this document and does not repeat it.
+Requirements, decisions, and implementation contract for revision history and locking of manuscript text (parts 1 to 3, sections 1 to 7), and for the trash (section 8). Raised by the maintainer on 2026-12-22, before any MCP write capability, and built as a separate change from the MCP work (branch `scene-history`). The MCP design (`docs/mcp-design.md`, section 14) depends on this document and does not repeat it.
 
 **Status:** live in production since 2026-12-22 (`7e60b3c`, schema migration `a7c2e9d14b60`). The MCP read side (R7, R13) follows on branch `mcp-history`.
 
@@ -152,3 +152,65 @@ Checked in a browser against a scratch install: lock badges, the history panel (
 3. **`expected_revision` is optional** on the REST update endpoints (R2). Make it required after a release.
 4. **No frontend component tests.** The diff has a script; the editors were verified in the browser only.
 5. **MCP writes** (Phase 2b review comments, Phase 3 prose changes) are not built. They must go through `save_content`, which gives them the revision and lock checks.
+
+## 8. Trash (requirements, 2026-12-24)
+
+Asked by the maintainer on 2026-12-24: "Do we have a recovery for deleted scenes?" Until now, no: deleting a scene erased it and its history together (database cascade), and the only fallbacks were a whole-install backup restore or Azure's point-in-time restore of the entire database. Built on branch `trash`; not merged, not deployed. Migration `d9f4b6a2c813`.
+
+### 8.1 Requirements
+
+**T1. Deleting moves to the trash.** Deleting a work, chapter, scene, or front/back matter section no longer erases it. The row, and every live row inside it (a chapter's scenes; a work's chapters, scenes, and sections), is stamped with `deleted_at`, `deleted_by`, and the `trash_id` of one `trash_items` row. Revisions and comments are untouched. The REST endpoints are unchanged (`DELETE` still answers 204).
+
+**T2. Trashed items disappear everywhere.** A session-level filter (`app/models/_trash_events.py`) adds `deleted_at IS NULL` to every ORM `SELECT` for the four tables, including joins, aliases, and relationship loads. Trashed items are therefore absent from:
+
+- lists, reading mode, and export;
+- word counts and search;
+- the AI assistant's context and every MCP read;
+- the ownership check, so a trashed ID answers 404 like an unknown one.
+
+Code that must see the trash opts out per statement (`include_deleted=True`); only `app/services/trash.py` does.
+
+**T3. Locks still apply.** Nothing locked, or inside something locked, can be deleted (R11). Restoring into a locked chapter or work is refused (423).
+
+**T4. Restore puts back exactly what the delete took.** Restoring clears the stamps for that one trash item. Anything trashed separately before it stays in the trash: delete a scene, then its chapter, and restoring the chapter brings back its other scenes, while the first scene stays in the trash.
+
+- A scene goes back to its old position, and a chapter to its old place in the work, moving later ones down if the position was taken in the meantime.
+- A restore needs its parent restored first (a scene's chapter and work; a chapter's or section's work), and says so (409).
+- A restored scene keeps its whole history.
+
+**T5. Purge.** Items are deleted for good, with their revisions, comments, and (for works) images and Codex links, when:
+
+- they are past `purge_after`: `TYPECAST_TRASH_DAYS`, default 30, after deletion. Purging runs at startup and whenever the trash is listed;
+- the author chooses "Delete forever" on an item;
+- the author chooses "Empty trash".
+
+Purging a work also removes the trash entries for things inside it.
+
+**T6. The trash is per account.** `GET /api/trash` lists the account's items, newest first, with kind, title, work, counts, deletion date, and purge date. Items inside a work that is itself in the trash are marked; their Restore waits for the work. `POST /api/trash/{id}/restore`, `DELETE /api/trash/{id}` (delete forever), and `DELETE /api/trash` (empty). `trash_id` is an owned path parameter (`ownership.py`, kind `trash_item`), so another account's item answers 404.
+
+**T7. Backups keep the trash.** Backups read every row through plain connections, so trashed rows and `trash_items` (`portable.CONTENT`) travel with an archive and restore still trashed.
+
+**T8. MCP and the built-in AI cannot see or restore the trash.** There is no MCP tool for it, and T2 hides trashed text from every MCP read.
+
+### 8.2 Behaviour in the app
+
+- **Trash page** at `/trash`, in the sidebar. Each item shows Restore and Delete forever; the page has Empty trash. Both permanent actions ask first and say that history goes too.
+- **Confirmations:** delete confirmations now say "Move … to the Trash? You can restore it from the Trash."
+- **Untitled scenes** are listed by their first words, so you can tell them apart.
+
+### 8.3 Tests
+
+| Suite | Covers |
+| --- | --- |
+| `tests/test_trash.py` (17) | a deleted scene leaves its chapter, reads, updates, history, and exports; chapters take their scenes; works leave the library; locked items cannot be deleted; restore returns a scene to its place with its history; a taken position moves later scenes down; a chapter restore brings back only what it took; a scene waits for its chapter; items in a trashed work are marked and wait for the work; restore into a locked chapter is refused; sections; Delete forever takes history and comments; expiry purge on listing and for all accounts; Empty trash; backups include trashed rows |
+| `tests/test_mcp_library.py` (+1) | trashed scenes absent from MCP reads, history, chapters, and search |
+| `tests/test_authorization.py` | the trash routes, through the route-table probes |
+
+CI runs `test_trash.py` on PostgreSQL too. Checked in a browser on a scratch install: the Trash page listing a section, a chapter, and a scene, and restoring the scene to its original first position.
+
+### 8.4 Limits and follow-ups
+
+1. **Uploaded image files** of a purged work stay on disk, as they did when works were deleted outright before. A sweep for unreferenced uploads would reclaim them.
+2. **No undo toast:** after a delete, the item is recovered from the Trash page, not from a notice where it was deleted.
+3. **Migration order with Phase 2b:** `d9f4b6a2c813` and Phase 2b's `c5d8e2f71a94` both follow `a7c2e9d14b60`. Whichever branch merges second must change its `down_revision` to the other's, or startup fails on two heads.
+

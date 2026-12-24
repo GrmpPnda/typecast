@@ -55,6 +55,10 @@ logger = logging.getLogger(__name__)
 def _owner_query(kind: str, resource_id: uuid.UUID):
     if kind == "work":
         return select(Work.user_id).where(Work.id == resource_id)
+    if kind == "trash_item":
+        from app.models.trash import TrashItem
+
+        return select(TrashItem.user_id).where(TrashItem.id == resource_id)
     if kind == "series":
         return select(Series.user_id).where(Series.id == resource_id)
     if kind == "conversation":
@@ -115,6 +119,7 @@ _LABELS = {
     "image": "Image",
     "codex_image": "Codex image",
     "integration_grant": "Integration",
+    "trash_item": "Trash item",
 }
 
 
@@ -157,6 +162,7 @@ _KIND_BY_PARAM = {
     "conversation_id": "conversation",
     "entry_id": "codex_entry",
     "grant_id": "integration_grant",
+    "trash_id": "trash_item",
 }
 # Not resource IDs owned by an account: install-wide resources, accounts, the
 # sign-in provider name, and a revision number, which only means something

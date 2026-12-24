@@ -17,7 +17,7 @@ from app.schemas.chapter import (
     ChapterResponse,
     ChapterUpdate,
 )
-from app.services import revisions
+from app.services import revisions, trash
 
 router = APIRouter()
 
@@ -158,10 +158,15 @@ async def update_chapter(
 
 
 @router.delete("/chapters/{chapter_id}", status_code=204)
-async def delete_chapter(chapter_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+async def delete_chapter(
+    chapter_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Move the chapter and its scenes to the trash."""
     chapter = await _load(db, chapter_id)
     await revisions.ensure_chapter_unlocked(db, chapter_id, "delete", scenes=True)
-    await db.delete(chapter)
+    await trash.trash_chapter(db, chapter, user.id)
     await db.commit()
 
 

@@ -15,7 +15,7 @@ from app.models.scene import Scene
 from app.models.user import User
 from app.repositories.sqlalchemy_repo import SQLAlchemyRepository
 from app.schemas.scene import SceneCreate, SceneResponse, SceneUpdate
-from app.services import revisions
+from app.services import revisions, trash
 
 router = APIRouter()
 logger = logging.getLogger("typecast.scenes")
@@ -180,10 +180,15 @@ async def split_scene(
 
 
 @router.delete("/scenes/{scene_id}", status_code=204)
-async def delete_scene(scene_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+async def delete_scene(
+    scene_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Move the scene to the trash, with its history and comments."""
     scene = await _load(db, scene_id)
     await revisions.ensure_scene_unlocked(db, scene_id, "delete")
-    await db.delete(scene)
+    await trash.trash_scene(db, scene, user.id)
     await db.commit()
 
 

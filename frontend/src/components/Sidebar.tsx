@@ -1,5 +1,5 @@
 import { NavLink, Link } from "react-router-dom";
-import { Library, BookOpen, FileUp, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, LogOut, User, Sun, Moon, Images, X } from "lucide-react";
+import { Library, BookOpen, FileUp, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, LogOut, User, Sun, Moon, Images, X, Trash2 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { useAuth } from "@/auth";
 import { useTheme } from "@/theme";
@@ -10,6 +10,7 @@ const navItems = [
   { to: "/gallery", icon: Images, label: "Gallery" },
   { to: "/import", icon: FileUp, label: "Import" },
   { to: "/codex", icon: BookOpen, label: "Codex" },
+  { to: "/trash", icon: Trash2, label: "Trash" },
   { to: "/settings", icon: SlidersHorizontal, label: "Settings" },
 ];
 

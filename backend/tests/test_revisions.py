@@ -453,8 +453,13 @@ async def test_markdown_import_records_import_revisions(client, session_factory)
     await _assert_history_matches_text(session_factory)
 
 
-async def test_deleting_a_scene_deletes_its_history(client, scene, session_factory):
+async def test_history_survives_the_trash_and_goes_with_a_purge(client, scene, session_factory):
     assert (await client.delete(f"/api/scenes/{scene['id']}")).status_code == 204
+    async with session_factory() as db:
+        kept = (await db.execute(select(SceneRevision))).scalars().all()
+    assert len(kept) == 1  # in the trash, history intact
+    item = (await client.get("/api/trash")).json()["items"][0]
+    assert (await client.delete(f"/api/trash/{item['id']}")).status_code == 204
     async with session_factory() as db:
         left = (await db.execute(select(SceneRevision))).scalars().all()
     assert left == []

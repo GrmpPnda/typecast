@@ -114,7 +114,7 @@ jobs:
         env:
           PGPASSWORD: typecast
           TYPECAST_TEST_DATABASE_URL: postgresql+asyncpg://typecast:typecast@localhost:5432/typecast_test
-        run: python -m pytest -q -p no:cacheprovider tests/test_revisions.py tests/test_locks.py
+        run: python -m pytest -q -p no:cacheprovider tests/test_revisions.py tests/test_locks.py tests/test_trash.py
 
   frontend:
     name: Frontend type check and build

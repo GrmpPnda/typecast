@@ -46,6 +46,13 @@ class Scene(BaseModel):
 
     chapter = relationship("Chapter", back_populates="scenes")
     comments = relationship("Comment", back_populates="scene", cascade="all, delete-orphan")
+    # In the trash when set (app/models/trash.py): hidden from every ORM query.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    trash_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True, index=True)
+
     revisions = relationship(
         "SceneRevision", cascade="all, delete-orphan", passive_deletes=True, lazy="raise"
     )

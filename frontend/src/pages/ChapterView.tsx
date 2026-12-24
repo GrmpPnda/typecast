@@ -814,7 +814,7 @@ function SceneCard({
                         <button
                           onClick={() => {
                             setShowMenu(false);
-                            if (confirm(`Delete "${scene.title || "this scene"}"?`)) {
+                            if (confirm(`Move "${scene.title || "this scene"}" to the Trash? You can restore it from the Trash.`)) {
                               onDelete();
                             }
                           }}
