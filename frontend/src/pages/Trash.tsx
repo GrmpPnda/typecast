@@ -46,7 +46,14 @@ function Icon({ kind }: { kind: TrashEntry["kind"] }) {
 export default function Trash() {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
-  const { data, isLoading } = useQuery({ queryKey: ["trash"], queryFn: listTrash });
+  // The app caches queries for a minute; the trash changes from other pages
+  // (every delete), so always fetch it fresh when the page opens.
+  const { data, isLoading } = useQuery({
+    queryKey: ["trash"],
+    queryFn: listTrash,
+    staleTime: 0,
+    refetchOnMount: "always",
+  });
   const items = data?.items ?? [];
 
   const detailOf = (err: unknown, fallback: string) =>
