@@ -903,3 +903,21 @@ Every write:
 | D27 | Comment management by MCP | Add only in 2b; resolving its own comments later if needed |
 | D28 | Order of delivery | 2b (review), then 3 (write), each to pre-prod first and with its own production enablement step, as for Phases 0 and 1 |
 | D29 | Write budget | 30 per hour, 300 per day per grant |
+
+### 15.11 Relay validation results (ChatGPT, 2026-12-24)
+
+Tested live on the pre-prod relay from ChatGPT Plus, with synthetic write tools (no database changes):
+
+| Question (15.9) | Result |
+| --- | --- |
+| Can a Site relay call non-read-only tools? | **Yes**; both synthetic write tools ran |
+| Does ChatGPT ask before a `destructiveHint: true` tool? | **No**; it ran without asking |
+| Is the idempotency key kept on retry? | **Yes for retries the relay makes**: the same key returned identical receipts. Retries ChatGPT itself might make are not verified |
+| Can a 100 KiB argument pass? | **Yes**; exactly 102,400 bytes arrived through both tools |
+
+Consequences:
+
+- **No client confirmation is relied on.** Every write control is server-side: the permission tiers and the author's per-grant switches (D24), locks, `expected_revision`, the write budget, and history with Accept and Revert. Annotations stay accurate but carry no weight.
+- **Idempotency is required, not optional.** The key must be unique per intended change, and the server treats a repeated key with a different payload as `IDEMPOTENCY_CONFLICT`. Because ChatGPT's own retries are unverified, `expected_revision` remains the backstop: a duplicate whole-scene write with a fresh key fails on the stale revision. A duplicate `create_scene` with a fresh key would create a second scene, so `create_*` needs a key and a short-window duplicate check (same chapter, same content hash, within 10 minutes) as well.
+- **The 100 KiB cap stands.**
+- No ChatGPT-side blocker for Phase 2b. Database mutation, transactional idempotency, and revision protection are validated in Phase 2b itself.
