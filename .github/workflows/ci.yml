@@ -83,8 +83,11 @@ jobs:
             backend/pyproject.toml
             backend/requirements.lock
       - name: Install
-        # The lock: CI tests exactly the versions the image ships.
-        run: python -m pip install -c requirements.lock -e ".[dev,postgres,mcp]"
+        # The lock: CI tests exactly the versions the image ships. The plugin
+        # makes PostgreSQL test failures readable as public annotations too.
+        run: |
+          python -m pip install -c requirements.lock -e ".[dev,postgres,mcp]"
+          python -m pip install pytest-github-actions-annotate-failures
       - name: Apply every migration
         run: python -m alembic upgrade head
       - name: Migrations match the models
