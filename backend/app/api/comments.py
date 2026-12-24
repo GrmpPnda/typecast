@@ -153,6 +153,33 @@ async def resolve_all_comments(
     return {"resolved": True}
 
 
+def _strict_anchor(scene: Scene, comment: Comment) -> tuple[int, int]:
+    content = scene.content or ""
+    anchor = comment.anchor_text or ""
+    if not anchor:
+        raise HTTPException(status_code=409, detail="This suggestion has no anchor text.")
+    if (
+        comment.anchor_revision is not None
+        and scene.content_revision == comment.anchor_revision
+        and content[comment.anchor_from:comment.anchor_to] == anchor
+    ):
+        return comment.anchor_from, len(anchor)
+    first = content.find(anchor)
+    if first < 0:
+        raise HTTPException(
+            status_code=409,
+            detail="The passage this suggestion was written for is no longer in the scene. "
+            "Apply it by hand, or resolve it.",
+        )
+    if content.find(anchor, first + 1) >= 0:
+        raise HTTPException(
+            status_code=409,
+            detail="The passage this suggestion was written for now appears more than once, "
+            "so it cannot be applied safely. Apply it by hand, or resolve it.",
+        )
+    return first, len(anchor)
+
+
 @router.post("/comments/{comment_id}/apply", status_code=200)
 async def apply_comment_suggestion(
     comment_id: uuid.UUID,
@@ -178,8 +205,15 @@ async def apply_comment_suggestion(
     content = scene.content or ""
     anchor = comment.anchor_text
 
-    from app.services.ai_tools import _find_anchor
-    idx, anchor_len = _find_anchor(content, anchor, comment.anchor_from, comment.anchor_to)
+    if comment.source == "mcp":
+        # An integration's suggestion applies only to the exact passage it was
+        # written against (design 15.4). Unchanged scene: the stored span. Changed
+        # scene: the anchor must still appear exactly once. Never the fuzzy
+        # cascade, which could land the suggestion on the wrong sentence.
+        idx, anchor_len = _strict_anchor(scene, comment)
+    else:
+        from app.services.ai_tools import _find_anchor
+        idx, anchor_len = _find_anchor(content, anchor, comment.anchor_from, comment.anchor_to)
 
     if idx == -1:
         raise HTTPException(

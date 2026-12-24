@@ -1,8 +1,9 @@
 """Per-grant call limits for MCP tools (docs/mcp-design.md 13.7, D13).
 
-A sliding window per grant: at most ``per_minute`` calls in any 60 seconds and
-``per_day`` in any 24 hours. In memory, so best effort: it resets on restart,
-which the single-replica deployment accepts (like the sign-in throttle).
+A sliding window per grant: at most ``per_minute`` calls in any ``window``
+seconds (60 unless set; writes use an hour) and ``per_day`` in any 24 hours.
+In memory, so best effort: it resets on restart, which the single-replica
+deployment accepts (like the sign-in throttle).
 Separate from authentication, which refuses bad tokens before any tool runs.
 
 The event loop is single-threaded and check() never awaits, so a check and
@@ -24,10 +25,20 @@ MAX_TRACKED = 10_000
 
 
 class GrantRateLimiter:
-    def __init__(self, per_minute: int = 60, per_day: int = 1000, *, clock=time.monotonic):
+    def __init__(
+        self,
+        per_minute: int = 60,
+        per_day: int = 1000,
+        *,
+        clock=time.monotonic,
+        window: float = MINUTE,
+        name: str = "minute",
+    ):
         self.per_minute = per_minute
         self.per_day = per_day
         self.clock = clock
+        self.window = window
+        self.name = name
         self._calls: OrderedDict[str, deque[float]] = OrderedDict()
 
     def check(self, grant_id: str) -> int | None:
@@ -41,10 +52,10 @@ class GrantRateLimiter:
         self._calls.move_to_end(grant_id)
         while calls and now - calls[0] >= DAY:
             calls.popleft()
-        recent = sum(1 for t in calls if now - t < MINUTE)
+        recent = sum(1 for t in calls if now - t < self.window)
         if recent >= self.per_minute:
-            oldest_recent = next(t for t in calls if now - t < MINUTE)
-            return self._wait(oldest_recent + MINUTE - now, grant_id, "minute")
+            oldest_recent = next(t for t in calls if now - t < self.window)
+            return self._wait(oldest_recent + self.window - now, grant_id, self.name)
         if len(calls) >= self.per_day:
             return self._wait(calls[0] + DAY - now, grant_id, "day")
         calls.append(now)

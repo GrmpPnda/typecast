@@ -359,6 +359,7 @@ export default function CommentsSidebar({
                       onDelete={() => deleteMutation.mutate(comment.id)}
                       onApply={comment.suggestion ? () => applyMutation.mutate(comment.id) : undefined}
                       applyBlockedBy={scene.lock_level}
+                      sceneRevision={scene.content_revision}
                     />
                   ))}
                 </div>
@@ -443,10 +444,12 @@ const CommentCard = forwardRef<
     onApply?: () => void;
     /** Set when the scene is locked: Apply is shown disabled. */
     applyBlockedBy?: string | null;
+    /** The scene's current revision, to flag integration comments written on an older one. */
+    sceneRevision?: number;
     resolved?: boolean;
   }
 >(function CommentCard(
-  { comment, isActive, onClick, onDoubleClick, onResolve, onDelete, onApply, applyBlockedBy, resolved },
+  { comment, isActive, onClick, onDoubleClick, onResolve, onDelete, onApply, applyBlockedBy, sceneRevision, resolved },
   ref
 ) {
   return (
@@ -468,6 +471,16 @@ const CommentCard = forwardRef<
       <p className="text-tc-secondary leading-relaxed break-words whitespace-pre-wrap">
         {comment.content}
       </p>
+      {!resolved &&
+        comment.source === "mcp" &&
+        comment.anchor_revision != null &&
+        sceneRevision != null &&
+        sceneRevision > comment.anchor_revision && (
+          <p className="mt-1 text-[10px] text-tc-warning">
+            Written on revision {comment.anchor_revision}; the scene has changed since. Apply only
+            works if the passage is still there, once.
+          </p>
+        )}
       {comment.suggestion && !resolved && (
         <div className="mt-1.5 px-2 py-1.5 bg-tc-success-subtle border border-tc-success/30 rounded text-[10px]">
           <span className="text-green-500 font-medium">Suggestion: </span>
@@ -476,7 +489,7 @@ const CommentCard = forwardRef<
       )}
       <div className="flex items-center justify-between mt-1.5">
         <span className="text-tc-muted">
-          {comment.author === "ai" ? "AI Reviewer" : "You"}
+          {comment.source === "mcp" ? comment.author : comment.author === "ai" ? "AI Reviewer" : "You"}
         </span>
         <div className="flex items-center gap-1">
           {onApply && !resolved && (

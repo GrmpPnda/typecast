@@ -5,6 +5,122 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Add review comments to a scene, each anchored to an exact passage, with an\noptional suggested replacement. Never changes the prose: the author applies\nsuggestions in Typecast. Anchors refer to the scene's exact Markdown at\nexpected_revision (from get_scene); one that does not appear exactly once is\nrefused unless anchor_from and anchor_to (code points) pin it. All comments are\nstored or none. Allowed on locked scenes. Retry with the same idempotency_key;\nuse a new key for each new batch.",
+      "inputSchema": {
+        "$defs": {
+          "CommentIn": {
+            "additionalProperties": false,
+            "description": "One review comment. The anchor must match the scene's Markdown exactly.",
+            "properties": {
+              "anchor_from": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "code points; with anchor_to",
+                "title": "Anchor From"
+              },
+              "anchor_text": {
+                "maxLength": 2048,
+                "minLength": 1,
+                "title": "Anchor Text",
+                "type": "string"
+              },
+              "anchor_to": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "code points, exclusive",
+                "title": "Anchor To"
+              },
+              "content": {
+                "maxLength": 8192,
+                "minLength": 1,
+                "title": "Content",
+                "type": "string"
+              },
+              "suggestion": {
+                "anyOf": [
+                  {
+                    "maxLength": 8192,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Suggestion"
+              }
+            },
+            "required": [
+              "anchor_text",
+              "content"
+            ],
+            "title": "CommentIn",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "comments": {
+            "items": {
+              "$ref": "#/$defs/CommentIn"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Comments",
+            "type": "array"
+          },
+          "expected_revision": {
+            "description": "revision from get_scene",
+            "minimum": 1,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "description": "New for each intended change; the same key only to retry that change",
+            "maxLength": 100,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9._:-]+$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "scene_id": {
+            "format": "uuid",
+            "title": "Scene Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scene_id",
+          "expected_revision",
+          "idempotency_key",
+          "comments"
+        ],
+        "title": "add_commentsArguments",
+        "type": "object"
+      },
+      "name": "add_comments"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
         "readOnlyHint": true
       },
       "description": "A chapter, its notes, and a page of its scenes in order (summaries with a\ncontent hash each; read the text with get_scene).",

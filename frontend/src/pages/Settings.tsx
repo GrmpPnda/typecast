@@ -39,6 +39,7 @@ import {
   getIntegrationStatus,
   listIntegrationGrants,
   revokeIntegrationGrant,
+  setIntegrationScopes,
 } from "@/api/integrations";
 import { listVoices, PollyVoice } from "@/api/narration";
 import {
@@ -1848,6 +1849,12 @@ function IntegrationsSection() {
     },
     onError: (err) => setError(apiError(err, "Could not add the integration.")),
   });
+  const setScopes = useMutation({
+    mutationFn: ({ id, on }: { id: string; on: boolean }) =>
+      setIntegrationScopes(id, { comments_write: on }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["integrations", "grants"] }),
+    onError: (err) => setError(apiError(err, "Could not change the permission.")),
+  });
   const revoke = useMutation({
     mutationFn: (id: string) => revokeIntegrationGrant(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["integrations", "grants"] }),
@@ -1870,8 +1877,9 @@ function IntegrationsSection() {
       <div className="bg-tc-overlay/50 border border-tc-subtle rounded-lg p-6 space-y-4">
         <p className="text-xs text-tc-muted">
           Let an external AI assistant read your library through MCP at{" "}
-          <span className="text-tc-secondary break-all">{status.resource_url}</span>. Access is read-only, and limited
-          to your own works.
+          <span className="text-tc-secondary break-all">{status.resource_url}</span>. It can read your own
+          works only. You can also let it add review comments; it never changes your text, and you apply its
+          suggestions yourself.
         </p>
 
         {grants.length > 0 && (
@@ -1890,6 +1898,20 @@ function IntegrationsSection() {
                         : "not used yet"}
                   </div>
                 </div>
+                {!g.revoked_at && (
+                  <label
+                    className="flex items-center gap-2 text-xs text-tc-secondary"
+                    title="Also needs the Typecast.Review role on the client, which the operator assigns"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={g.scopes.includes("comments:write")}
+                      disabled={setScopes.isPending}
+                      onChange={(e) => setScopes.mutate({ id: g.id, on: e.target.checked })}
+                    />
+                    Can add review comments
+                  </label>
+                )}
                 {!g.revoked_at && (
                   <button
                     onClick={() => {

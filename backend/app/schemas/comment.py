@@ -31,6 +31,9 @@ class CommentResponse(BaseModel):
     suggestion: str | None
     author: str
     resolved: bool
+    # "app" or "mcp"; MCP comments anchor to anchor_revision and apply strictly.
+    source: str = "app"
+    anchor_revision: int | None = None
     created_at: datetime
     updated_at: datetime
 

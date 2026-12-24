@@ -12,6 +12,7 @@ from app.models.conversation import Conversation, ConversationMessage
 from app.models.font import Font
 from app.models.image import Image
 from app.models.integration_grant import IntegrationGrant
+from app.models.mcp_receipt import McpReceipt
 from app.models.profile import Profile
 from app.models.revision import SceneRevision, SectionRevision
 from app.models.scene import Scene
@@ -28,6 +29,6 @@ from app.models.work import Work
 __all__ = [
     "AppConfig", "Chapter", "CodexAssociation", "CodexEntry",
     "CodexImage", "Comment", "Conversation", "ConversationMessage", "Font",
-    "Image", "IntegrationGrant", "Profile", "Scene", "SceneRevision", "Section",
+    "Image", "IntegrationGrant", "McpReceipt", "Profile", "Scene", "SceneRevision", "Section",
     "SectionRevision", "Series", "TrashItem", "User", "Work",
 ]

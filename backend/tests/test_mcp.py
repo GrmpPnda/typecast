@@ -257,7 +257,7 @@ async def test_protected_resource_metadata_names_the_tenant(mcp_client):
     assert "library:read" in meta["scopes_supported"]
 
 
-async def test_tools_list_offers_only_read_only_tools(mcp_client, library):
+async def test_tools_list_offers_reads_and_one_additive_write(mcp_client, library):
     resp = await rpc(mcp_client, "tools/list", bearer=token(library["subjects"]["alice"]))
     assert resp.status_code == 200, resp.text
     tools = {t["name"]: t for t in resp.json()["result"]["tools"]}
@@ -279,9 +279,11 @@ async def test_tools_list_offers_only_read_only_tools(mcp_client, library):
         "get_scene_revision",
         "list_section_revisions",
         "get_section_revision",
+        "add_comments",
     }
-    for tool in tools.values():
-        assert tool["annotations"]["readOnlyHint"] is True
+    # The only tool that is not read-only adds comments and never changes prose.
+    for name, tool in tools.items():
+        assert tool["annotations"]["readOnlyHint"] is (name != "add_comments")
         assert tool["annotations"]["destructiveHint"] is False
 
 

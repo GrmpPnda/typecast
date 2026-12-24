@@ -32,7 +32,16 @@ _GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 # Read-only scopes for phases 0 and 1. A Typecast app role maps to Typecast
 # scopes here; anything not listed grants nothing.
 READ_SCOPES = ("library:read", "manuscript:read", "codex:read", "comments:read")
-ROLE_SCOPES: dict[str, tuple[str, ...]] = {"Typecast.Read": READ_SCOPES}
+# Phase 2b (design 15.2): add comments and suggestions; never changes prose.
+REVIEW_SCOPES = ("comments:write",)
+# A token carries scopes through its app roles; a grant carries the scopes the
+# author switched on. A call gets only what both allow (auth.py).
+ROLE_SCOPES: dict[str, tuple[str, ...]] = {
+    "Typecast.Read": READ_SCOPES,
+    "Typecast.Review": REVIEW_SCOPES,
+}
+# Scopes an author may switch on for a grant, beyond reading.
+OPTIONAL_GRANT_SCOPES = frozenset(REVIEW_SCOPES)
 
 
 class MCPConfigError(RuntimeError):
@@ -64,6 +73,9 @@ class MCPSettings:
     # Per grant, in memory, so best effort: they reset on restart (one replica).
     calls_per_minute: int = 60
     calls_per_day: int = 1000
+    # Separate, smaller budget for calls that change anything (design 15.7, D29).
+    writes_per_hour: int = 30
+    writes_per_day: int = 300
 
     @property
     def issuer(self) -> str:
@@ -108,6 +120,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> MCPSettings:
         allowed_hosts=_split(source.get("TYPECAST_MCP_ALLOWED_HOSTS", "")),
         calls_per_minute=_int(source, "TYPECAST_MCP_CALLS_PER_MINUTE", 60),
         calls_per_day=_int(source, "TYPECAST_MCP_CALLS_PER_DAY", 1000),
+        writes_per_hour=_int(source, "TYPECAST_MCP_WRITES_PER_HOUR", 30),
+        writes_per_day=_int(source, "TYPECAST_MCP_WRITES_PER_DAY", 300),
         discovery_url=source.get("TYPECAST_MCP_DISCOVERY_URL", "").strip()
         or f"https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration",
     )
@@ -158,6 +172,10 @@ def validate(settings: MCPSettings, auth_mode: str) -> None:
     if not 1 <= settings.calls_per_minute <= settings.calls_per_day:
         problems.append(
             "TYPECAST_MCP_CALLS_PER_MINUTE and _PER_DAY must be whole numbers, 1 <= minute <= day"
+        )
+    if not 1 <= settings.writes_per_hour <= settings.writes_per_day:
+        problems.append(
+            "TYPECAST_MCP_WRITES_PER_HOUR and _PER_DAY must be whole numbers, 1 <= hour <= day"
         )
     if not settings.allowed_hosts:
         problems.append("TYPECAST_MCP_ALLOWED_HOSTS is not set")

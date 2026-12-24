@@ -87,6 +87,7 @@ TABLE_ROLES: dict[str, str] = {
     "app_config": SHARED,
     "users": ACCOUNT,
     "integration_grants": LOCAL,
+    "mcp_receipts": LOCAL,
 }
 
 # Settings that must not travel between installs on a merge. Secrets are

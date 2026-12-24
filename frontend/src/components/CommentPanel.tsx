@@ -188,7 +188,7 @@ function CommentCard({
       </p>
       <div className="flex items-center justify-between mt-1.5">
         <span className="text-tc-muted">
-          {comment.author === "ai" ? "AI Reviewer" : "You"}
+          {comment.source === "mcp" ? comment.author : comment.author === "ai" ? "AI Reviewer" : "You"}
         </span>
         <div className="flex items-center gap-1">
           {!resolved && (

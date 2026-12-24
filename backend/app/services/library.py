@@ -999,6 +999,8 @@ async def list_comments(
                 Comment.suggestion,
                 Comment.author,
                 Comment.resolved,
+                Comment.source,
+                Comment.anchor_revision,
                 Comment.created_at,
             )
             .where(*conditions)
@@ -1017,6 +1019,8 @@ async def list_comments(
             "suggestion": r.suggestion,
             "author": r.author,
             "resolved": bool(r.resolved),
+            "source": r.source,
+            "anchor_revision": r.anchor_revision,
             "created_at": r.created_at,
         }
         for r in rows

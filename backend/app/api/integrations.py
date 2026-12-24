@@ -3,7 +3,8 @@
 Every route acts on the caller's own grants only. Grant IDs in the path go
 through enforce_path_ownership like any other resource, so another account's
 grant answers 404, administrators included. Grants are created read-only
-(phase 0 of docs/mcp-design.md); scopes are not caller-selectable yet.
+(phase 0 of docs/mcp-design.md). Reading is fixed; the author switches optional
+permissions on per grant (PATCH), never the caller.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.db.engine import get_db
-from app.mcp_server.config import READ_SCOPES, MCPSettings
+from app.mcp_server.config import OPTIONAL_GRANT_SCOPES, READ_SCOPES, MCPSettings
 from app.models.integration_grant import IntegrationGrant
 from app.models.user import User
 
@@ -51,6 +52,14 @@ class GrantCreate(BaseModel):
         if not _GUID.match(value):
             raise ValueError("must be a GUID such as 00000000-0000-0000-0000-000000000000")
         return value
+
+
+class GrantScopes(BaseModel):
+    """What the author allows a grant to do beyond reading (design 15.2)."""
+
+    model_config = {"extra": "forbid"}
+
+    comments_write: bool = Field(description="May add review comments and suggestions")
 
 
 class GrantResponse(BaseModel):
@@ -170,4 +179,37 @@ async def revoke_grant(
         await db.commit()
         await db.refresh(grant)
         logger.info("Integration grant %s revoked by user %s", grant.id, user.id)
+    return grant
+
+
+@router.patch("/{grant_id}", response_model=GrantResponse)
+async def set_grant_scopes(
+    grant_id: uuid.UUID,
+    body: GrantScopes,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Switch optional permissions on or off for one of your grants.
+
+    Reading is always on while the grant is active. A permission is used only
+    when the client's token also carries the matching Entra app role, so this
+    switch can narrow what an operator assigned but never widen it.
+    """
+    grant = await db.get(IntegrationGrant, grant_id)
+    if grant is None or grant.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Not found")
+    if grant.revoked_at is not None:
+        raise HTTPException(status_code=409, detail="That grant is revoked; add it again first.")
+    wanted = set(READ_SCOPES)
+    if body.comments_write:
+        wanted.add("comments:write")
+    wanted &= set(READ_SCOPES) | OPTIONAL_GRANT_SCOPES
+    before = sorted(grant.scopes or [])
+    grant.scopes = sorted(wanted)
+    await db.commit()
+    await db.refresh(grant)
+    logger.info(
+        "Integration grant %s scopes changed by user %s: %s -> %s",
+        grant.id, user.id, before, grant.scopes,
+    )
     return grant

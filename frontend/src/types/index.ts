@@ -523,6 +523,10 @@ export interface Comment {
   suggestion: string | null;
   author: string;
   resolved: boolean;
+  /** "app" (you or the built-in AI) or "mcp" (an AI integration). */
+  source?: string;
+  /** For MCP comments: the scene revision the anchor was written against. */
+  anchor_revision?: number | null;
   created_at: string;
   updated_at: string;
 }

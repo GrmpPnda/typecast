@@ -29,5 +29,12 @@ export const listIntegrationGrants = () =>
 export const createIntegrationGrant = (body: { label: string; subject: string; client_id: string }) =>
   client.post<IntegrationGrant>("/integrations", body).then((r) => r.data);
 
+/**
+ * Switch a grant's optional permissions. Adding comments also needs the
+ * client's token to carry the Typecast.Review role, which the operator assigns.
+ */
+export const setIntegrationScopes = (id: string, body: { comments_write: boolean }) =>
+  client.patch<IntegrationGrant>(`/integrations/${id}`, body).then((r) => r.data);
+
 export const revokeIntegrationGrant = (id: string) =>
   client.delete<IntegrationGrant>(`/integrations/${id}`).then((r) => r.data);
