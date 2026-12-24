@@ -248,7 +248,12 @@ async def restore(db: AsyncSession, item: TrashItem, user_id: uuid.UUID) -> dict
 
 
 async def _make_room(db, model, siblings, item: TrashItem, id_col) -> None:
-    """Shift live siblings at or after the restored position down by one."""
+    """Put the restored row back at its old position, moving later live ones down.
+
+    The position is the one recorded at deletion, set explicitly: inserts while
+    the row sat in the trash shift every row after them, trashed ones included,
+    so the row's own sort_order may have drifted.
+    """
     position = (item.detail or {}).get("sort_order")
     if position is None:
         return
@@ -264,6 +269,12 @@ async def _make_room(db, model, siblings, item: TrashItem, id_col) -> None:
             .values(sort_order=model.sort_order + 1)
             .execution_options(synchronize_session=False)
         )
+    await db.execute(
+        update(model)
+        .where(model.id == item.target_id)
+        .values(sort_order=position)
+        .execution_options(synchronize_session=False)
+    )
 
 
 # --- purge ------------------------------------------------------------------------------

@@ -126,8 +126,12 @@ async def test_restoring_into_a_taken_position_moves_later_scenes_down(client, b
                       json={"content": "New opening.", "sort_order": 0})
     [item] = await _items(client)
     await client.post(f"/api/trash/{item['id']}/restore")
-    texts = await _scene_texts(client, book["one"]["id"])
-    assert texts[0] == "First scene." and texts[1] == "New opening."
+    listed = (await client.get(f"/api/chapters/{book['one']['id']}/scenes")).json()
+    assert [s["content"] for s in listed] == [
+        "First scene.", "New opening.", "Second scene.", "Third scene."
+    ]
+    # Distinct positions, so the order does not depend on how a database breaks ties.
+    assert len({s["sort_order"] for s in listed}) == 4
 
 
 async def test_a_chapter_restore_brings_back_only_what_it_took(client, book):
