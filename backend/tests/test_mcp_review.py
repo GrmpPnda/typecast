@@ -10,7 +10,9 @@ no-ops. CI also runs this file against PostgreSQL.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import uuid
 
 import pytest
@@ -357,3 +359,157 @@ async def test_apply_refuses_rather_than_guess(client, session_factory, after, r
     assert resp.status_code == 409 and reason in resp.json()["detail"]
     current = (await client.get(f"/api/scenes/{scene['id']}")).json()
     assert current["content"] == after
+
+
+# --- checks made inside the write transaction (both engines) ------------------------------
+
+
+async def _direct(session_factory, library, books, *, scene_key="s1", key="direct-001",
+                  user="alice", text="Who is she?"):
+    from app.services import review
+    from app.services.library import LibraryError
+
+    async with session_factory() as db:
+        try:
+            return await review.add_comments(
+                db,
+                user_id=library[user].id,
+                grant_id=library["grants"]["alice"].id,
+                scene_id=books[scene_key].id,
+                expected_revision=1,
+                idempotency_key=key,
+                comments=[review.NewComment(anchor_text="Ada Wren", content=text)],
+            )
+        except LibraryError as exc:
+            return {"error": {"code": exc.code, **exc.detail}}
+
+
+@pytest.mark.parametrize("change", ["revoked", "switched_off", "deactivated", "expired"])
+async def test_the_grant_is_rechecked_inside_the_transaction(
+    books, library, session_factory, change
+):
+    """The token was valid when the request arrived; the grant changed since."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.user import User
+
+    await _allow_comments(session_factory, library)
+    async with session_factory() as db:
+        grant = await db.get(IntegrationGrant, library["grants"]["alice"].id)
+        if change == "revoked":
+            grant.revoked_at = datetime.now(UTC)
+        elif change == "switched_off":
+            grant.scopes = [s for s in grant.scopes if s != "comments:write"]
+        elif change == "expired":
+            grant.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        else:
+            (await db.get(User, library["alice"].id)).is_active = False
+        await db.commit()
+    got = await _direct(session_factory, library, books)
+    assert got["error"]["code"] == "FORBIDDEN"
+    assert await _comments(session_factory, books["s1"].id) == []
+
+
+async def test_a_retry_is_refused_once_the_grant_is_revoked(books, library, session_factory):
+    from datetime import UTC, datetime
+
+    await _allow_comments(session_factory, library)
+    assert (await _direct(session_factory, library, books, key="revoke-k1"))["count"] == 1
+    async with session_factory() as db:
+        (await db.get(IntegrationGrant, library["grants"]["alice"].id)).revoked_at = (
+            datetime.now(UTC)
+        )
+        await db.commit()
+    again = await _direct(session_factory, library, books, key="revoke-k1")
+    assert again["error"]["code"] == "FORBIDDEN"  # not the stored receipt
+
+
+async def test_a_retry_rechecks_the_scene_before_answering(books, library, session_factory):
+    """A known key named with another account's scene reveals nothing about either."""
+    await _allow_comments(session_factory, library)
+    assert (await _direct(session_factory, library, books, key="owned-k1"))["count"] == 1
+    probe = await _direct(session_factory, library, books, key="owned-k1", scene_key="bob_scene")
+    assert probe["error"]["code"] == "NOT_FOUND"
+
+
+async def test_a_grant_cannot_act_for_another_account(books, library, session_factory):
+    await _allow_comments(session_factory, library)
+    got = await _direct(session_factory, library, books, user="bob")
+    assert got["error"]["code"] == "FORBIDDEN"
+
+
+# --- genuinely concurrent (PostgreSQL only) -----------------------------------------------
+#
+# The in-memory SQLite test engine is one shared connection, so two sessions
+# cannot hold separate transactions there. CI runs this file on PostgreSQL,
+# where each session is its own connection and row locks are real.
+
+on_postgres = pytest.mark.skipif(
+    not os.environ.get("TYPECAST_TEST_DATABASE_URL"),
+    reason="needs PostgreSQL (TYPECAST_TEST_DATABASE_URL); SQLite test DB is one connection",
+)
+
+
+async def _blocked(task, seconds=0.5) -> bool:
+    """True if the task is still waiting after ``seconds`` (on a lock)."""
+    await asyncio.sleep(seconds)
+    return not task.done()
+
+
+@on_postgres
+async def test_an_edit_during_apply_makes_apply_a_conflict(client, session_factory):
+    scene = await _scene_with(client, "Ada counted doors.")
+    scene_id = uuid.UUID(scene["id"])
+    cid = await _mcp_comment(session_factory, scene_id, "counted", 4, 1, "tallied")
+    async with session_factory() as author:
+        # The author's save holds the scene row, uncommitted, while Apply runs.
+        await save_content(author, await author.get(Scene, scene_id), "Ada counted the doors.",
+                           actor_id=None, source="editor", expected_revision=1)
+        apply = asyncio.create_task(client.post(f"/api/comments/{cid}/apply"))
+        assert await _blocked(apply), "Apply should wait for the author's save"
+        await author.commit()
+    resp = await apply
+    assert resp.status_code == 409 and resp.json()["code"] == "REVISION_CONFLICT"
+    async with session_factory() as db:
+        after = await db.get(Scene, scene_id)
+        comment = await db.get(Comment, cid)
+    assert after.content == "Ada counted the doors." and after.content_revision == 2
+    assert comment.resolved is False and after.checkpoint is None
+
+
+@on_postgres
+async def test_a_revoke_during_add_comments_refuses_it(mcp_client, books, library, session_factory):
+    from datetime import UTC, datetime
+
+    await _allow_comments(session_factory, library)
+    async with session_factory() as author:
+        grant = await author.get(IntegrationGrant, library["grants"]["alice"].id)
+        grant.revoked_at = datetime.now(UTC)
+        await author.flush()  # holds the grant row, uncommitted
+        batch = [{"anchor_text": "Ada Wren", "content": "x"}]
+        call = asyncio.create_task(
+            _add(mcp_client, _reviewer(library), books["s1"], 1, "race-rev-1", batch)
+        )
+        assert await _blocked(call), "the call should wait for the revoke"
+        await author.commit()
+    got = await call
+    assert "error" in got  # refused at the token check or inside the write, never stored
+    assert await _comments(session_factory, books["s1"].id) == []
+
+
+@on_postgres
+async def test_concurrent_calls_with_one_key_store_one_batch(
+    mcp_client, books, library, session_factory
+):
+    await _allow_comments(session_factory, library)
+    batch = [{"anchor_text": "Ada Wren", "content": "Once only."}]
+    results = await asyncio.gather(*[
+        _add(mcp_client, _reviewer(library), books["s1"], 1, "race-key-1", batch)
+        for _ in range(4)
+    ])
+    assert all("error" not in r for r in results), results
+    assert len({json.dumps(r["comments"]) for r in results}) == 1
+    assert sorted(r["replayed"] for r in results) == [False, True, True, True]
+    assert len(await _comments(session_factory, books["s1"].id)) == 1
+    async with session_factory() as db:
+        assert len((await db.execute(select(McpReceipt))).scalars().all()) == 1

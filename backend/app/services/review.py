@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +24,7 @@ from app.models.chapter import Chapter
 from app.models.comment import Comment
 from app.models.integration_grant import IntegrationGrant
 from app.models.scene import Scene
+from app.models.user import User
 from app.models.work import Work
 from app.services import receipts
 from app.services.library import LibraryError, not_found
@@ -90,6 +92,51 @@ def locate(content: str, comment: NewComment, index: int) -> tuple[int, int]:
     return first, first + len(anchor)
 
 
+async def _hold_grant(db: AsyncSession, grant_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """Lock the grant row for this transaction and check it still allows comments.
+
+    The token was checked when the request arrived; the author may have revoked
+    the grant or switched comments off since. A no-op conditional UPDATE takes
+    the row lock (PostgreSQL) or the write lock (SQLite), so a revoke or a
+    permission change either committed first, and this refuses, or waits until
+    these comments are committed. Either order is well defined.
+    """
+    held = await db.execute(
+        update(IntegrationGrant)
+        .where(
+            IntegrationGrant.id == grant_id,
+            IntegrationGrant.user_id == user_id,
+            IntegrationGrant.revoked_at.is_(None),
+        )
+        .values(updated_at=IntegrationGrant.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+    row = None
+    if held.rowcount == 1:
+        row = (
+            await db.execute(
+                select(IntegrationGrant.scopes, IntegrationGrant.expires_at, User.is_active)
+                .join(User, User.id == IntegrationGrant.user_id)
+                .where(IntegrationGrant.id == grant_id)
+            )
+        ).one_or_none()
+    expired = row is not None and row.expires_at is not None and (
+        _aware(row.expires_at) <= datetime.now(UTC)
+    )
+    if row is None or expired or not row.is_active or "comments:write" not in (row.scopes or []):
+        await db.rollback()
+        logger.warning("add_comments refused for grant %s: no longer allowed to comment", grant_id)
+        raise LibraryError(
+            "FORBIDDEN",
+            "This integration is not allowed to add comments. The author can switch it on "
+            "in Typecast Settings.",
+        )
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 async def add_comments(
     db: AsyncSession,
     *,
@@ -109,11 +156,14 @@ async def add_comments(
         "comments": [c.canonical() for c in comments],
     }
     digest = receipts.payload_hash(TOOL, payload)
-    replay = await receipts.replay(db, grant_id, idempotency_key, TOOL, digest)
-    if replay is not None:
-        logger.info("add_comments replayed for grant %s (key reused)", grant_id)
-        return replay
 
+    # Everything below runs in one transaction, and each check that matters is
+    # re-made here rather than trusted from token verification:
+    # 1. the grant: still active, still this account's, still allowed to comment;
+    # 2. the scene: still this account's;
+    # 3. only then a stored result for a retried key;
+    # 4. the scene still at the revision the caller read.
+    await _hold_grant(db, grant_id, user_id)
     row = (
         await db.execute(
             select(Scene.id, Scene.chapter_id, Chapter.work_id)
@@ -123,7 +173,17 @@ async def add_comments(
         )
     ).one_or_none()
     if row is None:
+        await db.rollback()
         raise not_found("scene")
+    try:
+        replay = await receipts.replay(db, grant_id, idempotency_key, TOOL, digest)
+    except LibraryError:
+        await db.rollback()
+        raise
+    if replay is not None:
+        await db.rollback()  # releases the grant hold; nothing was written
+        logger.info("add_comments replayed for grant %s (key reused)", grant_id)
+        return replay
 
     # Hold the scene at the revision the caller read until this commits: a
     # no-op conditional UPDATE takes the row lock on PostgreSQL and the write

@@ -198,6 +198,11 @@ async def apply_comment_suggestion(
     if scene is None:
         raise HTTPException(status_code=404, detail="Scene not found")
     await revisions.ensure_scene_unlocked(db, scene.id, "apply suggestions to")
+    # The anchor is found in this revision's text, so the save must land on this
+    # revision: an edit that commits in between makes it a conflict (409) and
+    # rolls back the resolve and the checkpoint too, instead of applying the
+    # suggestion to text it was not checked against.
+    seen_revision = scene.content_revision
 
     if scene.checkpoint is None:
         scene.checkpoint = scene.content
@@ -224,6 +229,7 @@ async def apply_comment_suggestion(
     saved = await revisions.save_content(
         db, scene, content[:idx] + comment.suggestion + content[idx + anchor_len:],
         actor_id=user.id, source="comment_apply", reason="Applied a comment's suggestion",
+        expected_revision=seen_revision,
     )
     comment.resolved = True
     await db.commit()
@@ -252,6 +258,7 @@ async def revert_scene(
     saved = await revisions.save_content(
         db, scene, scene.checkpoint, actor_id=user.id, source="comment_revert",
         reason="Reverted to the text before AI changes",
+        expected_revision=scene.content_revision,
     )
     scene.checkpoint = None
 
