@@ -930,7 +930,7 @@ D24, D27 (for Phase 2b), and D28 accepted. Built on branch `mcp-review` (`a84d89
   - `scene_id`;
   - `expected_revision`, from `get_scene`'s `revision`;
   - `idempotency_key`: 8 to 100 of `A-Z a-z 0-9 . _ : -`, new for each batch;
-  - `comments[1..50]`, each with `anchor_text` (≤ 2,048), `content` (≤ 8,192), optional `suggestion` (≤ 8,192), and optional `anchor_from`/`anchor_to` (code points, given together). Extra fields are refused, including `author`.
+  - `comments[1..50]`, each with `anchor_text` (≤ 2,048 characters), `content` (≤ 8,192 characters), optional `suggestion` (≤ 8,192 characters), and optional `anchor_from`/`anchor_to` (code points, given together). Extra fields are refused, including `author`. Field limits are **characters (Unicode code points)**, as Pydantic counts them, not bytes; the whole request is capped at 256 KiB of bytes by the transport. This supersedes the "8 KiB" and "2 KiB" wording in 5.1 and 15.4 for comments.
 - **Result:** `scene_id`, `revision`, `count`, `comments[{id, anchor_from, anchor_to}]`, `editor_path`, `replayed`.
 - **Errors:**
   - `FORBIDDEN`: the token lacks `Typecast.Review`, or the author has not switched comments on for the grant;
@@ -952,3 +952,15 @@ D24, D27 (for Phase 2b), and D28 accepted. Built on branch `mcp-review` (`a84d89
 3. The maintainer switches comments on for the pre-prod grant.
 4. ChatGPT adds `add_comments` to the pre-prod relay, and live acceptance runs on demo data: a batch, an ambiguous anchor, a stale revision, a key replayed and then reused with a different batch, a locked scene, Apply in Typecast, and switching comments off again.
 5. Merge, then repeat steps 1 and 3 on production.
+
+### 15.13 Review fixes (ChatGPT review of `a84d89e`; fixed in `380a1b4`)
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| **Blocker:** Apply validated the anchor on the text it read but saved without `expected_revision`, so an author edit committing in between could be overwritten | Apply and Revert pass the revision they read to `save_content`. A concurrent edit makes Apply `409 REVISION_CONFLICT`; the resolve and checkpoint roll back with it | PostgreSQL: the author's save holds the row while Apply runs, then commits; Apply is a conflict, prose is the author's, comment unresolved, no checkpoint |
+| **Blocker:** grant authorization was checked at token verification, outside the write transaction | Inside the transaction, a no-op conditional `UPDATE` holds the grant row, then checks: not revoked, not expired, still this account's, account active, `comments:write` on. A revoke or switch-off either commits first (the call is `FORBIDDEN`) or waits for the comments to commit | Both engines: revoked, switched off, expired, account deactivated, acting for another account. PostgreSQL: a revoke held uncommitted while the call runs, then committed; nothing stored |
+| Replay before ownership | Order inside the transaction: grant, scene ownership, stored result for a retried key, scene revision. A retry after revoke is refused, not replayed; a known key with another account's scene is `NOT_FOUND` | Both engines |
+| KiB vs characters | Limits documented as characters (15.12) | Existing oversize test |
+| Concurrent duplicate keys | Serialized by the grant hold; the unique constraint remains the backstop | PostgreSQL: four simultaneous calls with one key store one batch and one receipt; three answer `replayed: true` with the same IDs |
+
+The PostgreSQL tests are skipped on the SQLite test database, which is one shared connection, and run in CI's PostgreSQL job. Suite: 1,046 passed, 3 skipped locally.
