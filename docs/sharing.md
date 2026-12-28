@@ -1,6 +1,6 @@
 # Sharing: access to works by role, for people and AI integrations
 
-Requirements and design for sharing a work with other accounts and with AI integrations, each at a chosen role. Raised by the maintainer on 2026-12-28. **Status: draft for review by ChatGPT and decision by the maintainer. Nothing here is built.**
+Requirements and design for sharing a work with other accounts and with AI integrations, each at a chosen role. Raised by the maintainer on 2026-12-28. **Status:** decisions S-D1 to S-D8 accepted by the maintainer on 2026-12-28, as recommended. Awaiting ChatGPT's review of the design. Nothing is built.
 
 ## 1. Goal
 
@@ -76,9 +76,9 @@ An integration can never be Admin or Owner, and can never lock, unlock, restore,
 
 Step A is the risky one: it rewrites the authorization of every route. It ships on its own, with no visible change, and its tests must show identical behaviour for single-owner installs before anything else builds on it.
 
-## 6. Decisions requested
+## 6. Decisions (all accepted 2026-12-28)
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 | --- | --- | --- |
 | S-D1 | Share at which levels? | Work and series (series covers its works, including future ones). Not chapter or scene: too fine to manage, and locks already protect parts of a work |
 | S-D2 | Role ladder | Read, Review, Edit, Admin, plus an implicit single Owner, as in section 2 |
